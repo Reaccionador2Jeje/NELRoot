@@ -27,7 +27,7 @@ curl -fL --retry 3 "$URL" -o "$WORK/$NAME"
 HASH="$(awk -v n="$NAME" '$2 == n || $2 == "*" n {print $1; exit}' "$WORK/$CHECKSUM")"
 [[ "$HASH" =~ ^[[:xdigit:]]{64}$ ]] || { echo "No valid Fedora SHA256 for $NAME" >&2; exit 1; }
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
-tar -xJf "$WORK/$NAME" -C "$WORK/rootfs"
+tar --no-same-owner --no-same-permissions --mode='u+rwX' --delay-directory-restore -xJf "$WORK/$NAME" -C "$WORK/rootfs"
 tar --numeric-owner -czf "$WORK/rootfs.tar.gz" -C "$WORK/rootfs" .
 ROOT_HASH="$(sha256sum "$WORK/rootfs.tar.gz" | awk '{print $1}')"
 export HUB_ARCHIVE_PATH="$WORK/rootfs.tar.gz" HUB_ARCHIVE_SHA256="$ROOT_HASH" HUB_ARCHIVE_URL="$URL" HUB_MANIFEST_PATH="$WORK/manifest.json"
