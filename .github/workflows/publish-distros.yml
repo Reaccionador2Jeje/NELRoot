@@ -1,0 +1,175 @@
+name: Publish NELRoot distributions
+
+on:
+  workflow_dispatch:
+    inputs:
+      family:
+        description: Distribution family to publish
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - ubuntu
+          - alpine
+          - arch
+          - fedora
+          - void
+          - others
+  schedule:
+    - cron: "30 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelroot-image-publishing
+  cancel-in-progress: false
+
+jobs:
+  select-families:
+    name: Select distribution families
+    runs-on: ubuntu-latest
+    outputs:
+      families: \${{ steps.select.outputs.families }}
+    steps:
+      - name: Build family matrix
+        id: select
+        env:
+          REQUESTED_FAMILY: \${{ inputs.family || 'all' }}
+          EVENT_NAME: \${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$REQUESTED_FAMILY" in
+            all)
+              echo 'families=["ubuntu","alpine","arch","void","fedora"]' >> "$GITHUB_OUTPUT"
+              ;;
+            others)
+              echo 'families=["alpine","arch","void","fedora"]' >> "$GITHUB_OUTPUT"
+              ;;
+            ubuntu|alpine|arch|void|fedora)
+              printf 'families=["%s"]\n' "$REQUESTED_FAMILY" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Unsupported distribution family: $REQUESTED_FAMILY"
+              exit 2
+              ;;
+          esac
+
+  publish:
+    name: Publish \${{ matrix.family }}
+    needs: select-families
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        family: \${{ fromJSON(needs.select-families.outputs.families) }}
+    steps:
+      - name: Validate publishing credential
+        env:
+          HUB_TOKEN: \${{ secrets.NELROOT_HUB_PUBLISH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$HUB_TOKEN" || \${#HUB_TOKEN} -lt 32 ]]; then
+            echo "::error::Missing repository secret NELROOT_HUB_PUBLISH_TOKEN (minimum 32 characters)."
+            exit 1
+          fi
+
+      - name: Checkout NELRoot
+        uses: actions/checkout@v4
+
+      - name: Install publishing dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl python3 xz-utils zstd
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate publisher scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in \
+            scripts/publish-all-images.sh \
+            scripts/publish-ubuntu-base.sh \
+            scripts/publish-alpine-minirootfs.sh \
+            scripts/publish-archlinux-bootstrap.sh \
+            scripts/publish-void-rootfs.sh \
+            scripts/publish-fedora-container.sh; do
+            test -f "$script"
+            bash -n "$script"
+          done
+          bash scripts/publish-all-images.sh --list
+
+      - name: Build NELRoot CLI
+        run: cargo build --locked --release --bin nelroot
+
+      - name: Publish selected family to NELRoot Image Hub
+        env:
+          NELROOT_HUB_PUBLISH_TOKEN: \${{ secrets.NELROOT_HUB_PUBLISH_TOKEN }}
+          NELROOT_HUB_URL: https://nelroot-image-hub-production.up.railway.app
+          FEDORA_VERSION: "45"
+          FEDORA_COMPOSE: "1.4"
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$GITHUB_WORKSPACE/target/release:$PATH"
+          bash scripts/publish-all-images.sh --only "\${{ matrix.family }}"
+
+      - name: Verify published family in public catalog
+        env:
+          FAMILY: \${{ matrix.family }}
+          NELROOT_HUB_URL: https://nelroot-image-hub-production.up.railway.app
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error \
+            --retry 3 --proto '=https' --proto-redir '=https' \
+            "$NELROOT_HUB_URL/v1/catalog" \
+            -o "$RUNNER_TEMP/nelroot-catalog.json"
+
+          python3 - "$RUNNER_TEMP/nelroot-catalog.json" "$FAMILY" <<'PY'
+          import json
+          import sys
+
+          path, family = sys.argv[1:3]
+          with open(path, encoding="utf-8") as stream:
+              catalog = json.load(stream)
+
+          images = catalog.get("images")
+          if not isinstance(images, list):
+              raise SystemExit("Hub catalog has no valid images list")
+
+          prefixes = {
+              "ubuntu": ("atdev/ubuntu-",),
+              "alpine": ("atdev/alpine-",),
+              "arch": ("atdev/archlinux-",),
+              "void": ("atdev/void-",),
+              "fedora": ("atdev/fedora-",),
+          }
+          matches = [
+              item for item in images
+              if isinstance(item, dict)
+              and any(item.get("id", "").startswith(prefix)
+                      for prefix in prefixes[family])
+          ]
+
+          if not matches:
+              raise SystemExit(
+                  f"No published {family} images were found in the public Hub catalog"
+              )
+
+          print(f"Verified {len(matches)} catalog entries for {family}:")
+          for item in sorted(matches, key=lambda value: (
+              value.get("id", ""), value.get("architecture", "")
+          )):
+              print(f"  {item.get('id')} [{item.get('architecture')}]")
+          PY
