@@ -31,13 +31,13 @@ jobs:
     name: Select distribution families
     runs-on: ubuntu-latest
     outputs:
-      families: \${{ steps.select.outputs.families }}
+      families: ${{ steps.select.outputs.families }}
     steps:
       - name: Build family matrix
         id: select
         env:
-          REQUESTED_FAMILY: \${{ inputs.family || 'all' }}
-          EVENT_NAME: \${{ github.event_name }}
+          REQUESTED_FAMILY: ${{ inputs.family || 'all' }}
+          EVENT_NAME: ${{ github.event_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -58,7 +58,7 @@ jobs:
           esac
 
   publish:
-    name: Publish \${{ matrix.family }}
+    name: Publish ${{ matrix.family }}
     needs: select-families
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -66,15 +66,15 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        family: \${{ fromJSON(needs.select-families.outputs.families) }}
+        family: ${{ fromJSON(needs.select-families.outputs.families) }}
     steps:
       - name: Validate publishing credential
         env:
-          HUB_TOKEN: \${{ secrets.NELROOT_HUB_PUBLISH_TOKEN }}
+          HUB_TOKEN: ${{ secrets.NELROOT_HUB_PUBLISH_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$HUB_TOKEN" || \${#HUB_TOKEN} -lt 32 ]]; then
+          if [[ -z "$HUB_TOKEN" || ${#HUB_TOKEN} -lt 32 ]]; then
             echo "::error::Missing repository secret NELROOT_HUB_PUBLISH_TOKEN (minimum 32 characters)."
             exit 1
           fi
@@ -114,7 +114,7 @@ jobs:
 
       - name: Publish selected family to NELRoot Image Hub
         env:
-          NELROOT_HUB_PUBLISH_TOKEN: \${{ secrets.NELROOT_HUB_PUBLISH_TOKEN }}
+          NELROOT_HUB_PUBLISH_TOKEN: ${{ secrets.NELROOT_HUB_PUBLISH_TOKEN }}
           NELROOT_HUB_URL: https://nelroot-image-hub-production.up.railway.app
           FEDORA_VERSION: "45"
           FEDORA_COMPOSE: "1.4"
@@ -122,11 +122,11 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$GITHUB_WORKSPACE/target/release:$PATH"
-          bash scripts/publish-all-images.sh --only "\${{ matrix.family }}"
+          bash scripts/publish-all-images.sh --only "${{ matrix.family }}"
 
       - name: Verify published family in public catalog
         env:
-          FAMILY: \${{ matrix.family }}
+          FAMILY: ${{ matrix.family }}
           NELROOT_HUB_URL: https://nelroot-image-hub-production.up.railway.app
         shell: bash
         run: |
