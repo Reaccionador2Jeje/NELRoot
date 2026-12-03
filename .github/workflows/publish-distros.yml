@@ -158,7 +158,8 @@ jobs:
           matches = [
               item for item in images
               if isinstance(item, dict)
-              and any(item.get("id", "").startswith(prefix)
+              and isinstance(item.get("id"), str)
+              and any(item["id"].startswith(prefix)
                       for prefix in prefixes[family])
           ]
 
