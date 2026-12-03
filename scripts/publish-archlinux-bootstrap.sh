@@ -5,7 +5,13 @@ HUB_URL="${NELROOT_HUB_URL:-https://nelroot-image-hub-production.up.railway.app}
 BASE_URL="${ARCH_RELEASE_URL:-https://geo.mirror.pkgbuild.com/iso/latest}"
 NAME="archlinux-bootstrap-x86_64.tar.zst"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nelroot-arch.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+cleanup() {
+  if [[ -d "$WORK" ]]; then
+    chmod -R u+rwX "$WORK" 2>/dev/null || true
+    rm -rf "$WORK" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 for cmd in curl sha256sum tar zstd python3 nelroot; do command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }; done
 if [[ -z "${NELROOT_HUB_PUBLISH_TOKEN:-}" || ${#NELROOT_HUB_PUBLISH_TOKEN} -lt 32 ]]; then echo "Set NELROOT_HUB_PUBLISH_TOKEN (32+ chars)." >&2; exit 1; fi
 mkdir -p "$WORK/extract" "$WORK/rootfs"
@@ -14,7 +20,7 @@ curl -fL --retry 3 "$BASE_URL/$NAME" -o "$WORK/$NAME"
 HASH="$(awk -v n="$NAME" '$2 == n || $2 == "*" n {print $1; exit}' "$WORK/sha256sums.txt")"
 [[ "$HASH" =~ ^[[:xdigit:]]{64}$ ]] || { echo "No valid Arch checksum for $NAME" >&2; exit 1; }
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
-tar --zstd --no-same-owner --no-same-permissions --mode='u+rwX' --delay-directory-restore -xf "$WORK/$NAME" -C "$WORK/extract"
+tar --zstd --no-same-owner --no-same-permissions --mode='a+rwx' --delay-directory-restore --warning=no-unknown-keyword -xf "$WORK/$NAME" -C "$WORK/extract"
 ROOT="$WORK/extract/root.x86_64"
 if [[ ! -d "$ROOT" ]]; then ROOT="$(find "$WORK/extract" -mindepth 2 -maxdepth 3 -type d -name root.x86_64 -print -quit)"; fi
 [[ -n "$ROOT" && -d "$ROOT" ]] || { echo "Arch bootstrap is missing root.x86_64" >&2; exit 1; }
