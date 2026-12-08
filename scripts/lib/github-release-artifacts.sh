@@ -10,7 +10,7 @@ nelroot_publish_github_release_artifact() {
   local image_id="$4"
   local architecture="$5"
   local version="$6"
-  local repository="${NELROOT_GITHUB_REPOSITORY:-Reaccionador2Jeje/NELRoot}"
+  local repository="Reaccionador2Jeje/NELRoot"
 
   : "${NELROOT_HUB_PUBLISH_TOKEN:?Set NELROOT_HUB_PUBLISH_TOKEN}"
   : "${GH_TOKEN:?Set GH_TOKEN or GITHUB_TOKEN for GitHub Release publishing}"
