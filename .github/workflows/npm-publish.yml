@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
@@ -55,5 +55,5 @@ jobs:
       - name: Inspect package contents
         run: npm pack --dry-run
 
-      - name: Publish with npm Trusted Publishing and provenance
-        run: npm publish --access public --provenance
+      - name: Publish with npm Trusted Publishing (provenance is automatic)
+        run: npm publish --access public
