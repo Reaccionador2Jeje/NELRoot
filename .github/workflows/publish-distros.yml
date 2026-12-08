@@ -85,7 +85,7 @@ jobs:
       - name: Install publishing dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl python3 xz-utils zstd
+          sudo apt-get install -y build-essential curl python3 xz-utils zstd umoci
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
