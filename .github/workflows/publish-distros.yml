@@ -103,10 +103,13 @@ jobs:
             scripts/publish-alpine-minirootfs.sh \
             scripts/publish-archlinux-bootstrap.sh \
             scripts/publish-void-rootfs.sh \
-            scripts/publish-fedora-container.sh; do
+            scripts/publish-fedora-container.sh \
+            scripts/lib/rootfs-archive.sh \
+            scripts/test-rootfs-archive.sh; do
             test -f "$script"
             bash -n "$script"
           done
+          bash scripts/test-rootfs-archive.sh
           bash scripts/publish-all-images.sh --list
 
       - name: Build NELRoot CLI
