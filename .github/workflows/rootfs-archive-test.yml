@@ -1,0 +1,45 @@
+name: Test NELRoot rootfs archive handling
+
+on:
+  push:
+    paths:
+      - "scripts/lib/rootfs-archive.sh"
+      - "scripts/test-rootfs-archive.sh"
+      - "scripts/publish-archlinux-bootstrap.sh"
+      - "scripts/publish-void-rootfs.sh"
+      - "scripts/publish-fedora-container.sh"
+      - ".github/workflows/rootfs-archive-test.yml"
+  pull_request:
+    paths:
+      - "scripts/lib/rootfs-archive.sh"
+      - "scripts/test-rootfs-archive.sh"
+      - "scripts/publish-archlinux-bootstrap.sh"
+      - "scripts/publish-void-rootfs.sh"
+      - "scripts/publish-fedora-container.sh"
+      - ".github/workflows/rootfs-archive-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rootfs-archive:
+    name: Rootfs permissions and symlink regression
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout NELRoot
+        uses: actions/checkout@v4
+
+      - name: Validate Bash scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/lib/rootfs-archive.sh
+          bash -n scripts/test-rootfs-archive.sh
+          bash -n scripts/publish-archlinux-bootstrap.sh
+          bash -n scripts/publish-void-rootfs.sh
+          bash -n scripts/publish-fedora-container.sh
+
+      - name: Test restricted rootfs metadata extraction
+        shell: bash
+        run: bash scripts/test-rootfs-archive.sh
