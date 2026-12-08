@@ -1,0 +1,52 @@
+{
+  "name": "nelroot",
+  "version": "0.1.1",
+  "description": "Independent Linux execution and virtualization engine — official NELRoot CLI",
+  "license": "MIT",
+  "author": "AtDev",
+  "homepage": "https://github.com/Reaccionador2Jeje/NELRoot#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Reaccionador2Jeje/NELRoot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Reaccionador2Jeje/NELRoot/issues"
+  },
+  "keywords": [
+    "nelroot",
+    "linux",
+    "runtime",
+    "rootless",
+    "atdev",
+    "cli",
+    "termux"
+  ],
+  "bin": {
+    "nelroot": "bin/nelroot.js"
+  },
+  "files": [
+    "bin/nelroot.js",
+    "scripts/npm-install.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/npm-install.js",
+    "test": "node --check bin/nelroot.js && node --check scripts/npm-install.js"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "os": [
+    "linux",
+    "darwin",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
