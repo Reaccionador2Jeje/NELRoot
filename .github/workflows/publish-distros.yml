@@ -113,6 +113,9 @@ jobs:
           bash scripts/test-rootfs-archive.sh
           bash scripts/publish-all-images.sh --list
 
+      - name: Check NELRoot Hub server
+        run: cargo check --locked --bin nelroot-hub
+
       - name: Build NELRoot CLI
         run: cargo build --locked --release --bin nelroot
 
