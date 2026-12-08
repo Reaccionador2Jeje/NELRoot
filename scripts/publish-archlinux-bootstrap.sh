@@ -26,7 +26,7 @@ ROOT="$WORK/extract/root.x86_64"
 if [[ ! -d "$ROOT" ]]; then
   ROOT="$(nelroot_privileged find "$WORK/extract" -mindepth 2 -maxdepth 3 -type d -name root.x86_64 -print -quit)"
 fi
-[[ -n "$ROOT" && -d "$ROOT" ]] || { echo "Arch bootstrap is missing root.x86_64" >&2; exit 1; }
+[[ -n "$ROOT" ]] && nelroot_privileged test -d "$ROOT" || { echo "Arch bootstrap is missing root.x86_64" >&2; exit 1; }
 nelroot_pack_rootfs "$ROOT" "$WORK/rootfs.tar.gz"
 ROOT_HASH="$(sha256sum "$WORK/rootfs.tar.gz" | awk '{print $1}')"
 export HUB_ARCHIVE_PATH="$WORK/rootfs.tar.gz" HUB_ARCHIVE_SHA256="$ROOT_HASH" HUB_ARCHIVE_URL="$BASE_URL/$NAME" HUB_MANIFEST_PATH="$WORK/manifest.json"
