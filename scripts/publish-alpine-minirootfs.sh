@@ -7,6 +7,8 @@ set -Eeuo pipefail
 # Required: NELROOT_HUB_PUBLISH_TOKEN
 
 readonly HUB_URL="${NELROOT_HUB_URL:-https://nelroot-image-hub-production.up.railway.app}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/github-release-artifacts.sh"
 readonly ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 readonly ALPINE_BASE_URL="https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases"
 
@@ -125,7 +127,7 @@ echo "==> Validating NELRoot manifest..."
 nelroot image hub-manifest-validate "$MANIFEST_PATH"
 
 echo "==> Publishing Alpine Linux to the first-party NELRoot Image Hub..."
-nelroot image hub-publish "$MANIFEST_PATH" "$ARCHIVE_PATH" --hub "$HUB_URL"
+nelroot_publish_github_release_artifact "$MANIFEST_PATH" "$ARCHIVE_PATH" "$HUB_URL" "atdev/alpine-$ALPINE_VERSION" "$NELROOT_ARCH" "$ALPINE_VERSION"
 
 echo "==> Confirming the image is visible in the Hub catalog..."
 nelroot image hub-remote-search alpine --hub "$HUB_URL" --architecture "$NELROOT_ARCH"
