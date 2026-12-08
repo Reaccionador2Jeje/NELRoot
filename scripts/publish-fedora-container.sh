@@ -22,7 +22,7 @@ BASE="https://dl.fedoraproject.org/pub/$TREE/$VERSION/Container/$ARCH/images"
 CHECKSUM="Fedora-Container-$VERSION-$COMPOSE-$ARCH-CHECKSUM"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nelroot-fedora.XXXXXX")"
 trap 'nelroot_remove_rootfs_tree "$WORK" 2>/dev/null || true' EXIT
-for cmd in curl sha256sum awk tar xz python3 nelroot; do command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }; done
+for cmd in curl sha256sum awk tar xz python3 umoci nelroot; do command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }; done
 mkdir -p "$WORK/rootfs"
 curl -fsSL --retry 3 "$BASE/$CHECKSUM" -o "$WORK/$CHECKSUM"
 
