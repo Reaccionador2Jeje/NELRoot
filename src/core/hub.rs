@@ -548,9 +548,13 @@ pub fn publish_image(
         .body(upload)
         .send()?;
     if !upload_response.status().is_success() {
+        let status = upload_response.status();
+        let detail = upload_response
+            .text()
+            .unwrap_or_else(|error| format!("could not read Hub error response: {error}"));
+        let detail: String = detail.chars().take(1200).collect();
         return Err(format!(
-            "Hub artifact upload failed with HTTP {}",
-            upload_response.status()
+            "Hub artifact upload failed with HTTP {status}: {detail}"
         )
         .into());
     }
