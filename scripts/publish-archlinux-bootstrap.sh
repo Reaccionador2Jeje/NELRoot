@@ -3,6 +3,7 @@ set -Eeuo pipefail
 # Official Arch Linux bootstrap publisher. Requires curl, sha256sum, tar, zstd, python3, nelroot.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/rootfs-archive.sh"
+source "$SCRIPT_DIR/lib/github-release-artifacts.sh"
 nelroot_require_rootfs_privilege
 
 HUB_URL="${NELROOT_HUB_URL:-https://nelroot-image-hub-production.up.railway.app}"
@@ -38,6 +39,6 @@ m = {"schema_version":1,"image":{"id":"atdev/archlinux-bootstrap","name":"Arch L
 Path(os.environ["HUB_MANIFEST_PATH"]).write_text(json.dumps(m,indent=2)+"\n",encoding="utf-8")
 PY
 nelroot image hub-manifest-validate "$WORK/manifest.json"
-nelroot image hub-publish "$WORK/manifest.json" "$WORK/rootfs.tar.gz" --hub "$HUB_URL"
+nelroot_publish_github_release_artifact "$WORK/manifest.json" "$WORK/rootfs.tar.gz" "$HUB_URL" "atdev/archlinux-bootstrap" "x86_64" "rolling"
 nelroot image hub-remote-search arch --hub "$HUB_URL" --architecture x86_64
 echo "Pull: nelroot image hub-pull atdev/archlinux-bootstrap --hub $HUB_URL --architecture x86_64"
