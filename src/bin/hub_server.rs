@@ -368,16 +368,35 @@ async fn publish_manifest(
     let _guard = state.catalog_lock.lock().await;
     let artifact_digest = manifest.image.rootfs.sha256.to_ascii_lowercase();
     manifest.image.rootfs.sha256 = artifact_digest.clone();
-    let artifact = verify_artifact(&state, &artifact_digest).await?;
-    if artifact.len() as u64 != manifest.image.rootfs.size_bytes {
-        return Err(api_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "manifest rootfs size_bytes does not match the stored artifact",
-        ));
-    }
 
-    manifest.image.rootfs.download_url =
-        format!("{}/v1/artifacts/{artifact_digest}", state.public_url);
+    // Large rootfs archives may live in the project's official GitHub Releases.
+    // The publisher verifies the local archive before uploading it. The Hub
+    // stores only the manifest/catalog metadata, avoiding duplicate disk usage.
+    let external_release_url = reqwest::Url::parse(&manifest.image.rootfs.download_url)
+        .ok()
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.host_str() == Some("github.com")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path().starts_with(
+                    "/Reaccionador2Jeje/NELRoot/releases/download/"
+                )
+                && url.path().len()
+                    > "/Reaccionador2Jeje/NELRoot/releases/download/".len()
+        });
+
+    if external_release_url.is_none() {
+        let artifact = verify_artifact(&state, &artifact_digest).await?;
+        if artifact.len() as u64 != manifest.image.rootfs.size_bytes {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "manifest rootfs size_bytes does not match the stored artifact",
+            ));
+        }
+        manifest.image.rootfs.download_url =
+            format!("{}/v1/artifacts/{artifact_digest}", state.public_url);
+    }
     hub::validate_manifest(&manifest)
         .map_err(|error| api_error(StatusCode::UNPROCESSABLE_ENTITY, error))?;
 
