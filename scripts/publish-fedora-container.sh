@@ -9,6 +9,7 @@ nelroot_require_rootfs_privilege
 
 HUB_URL="${NELROOT_HUB_URL:-https://nelroot-image-hub-production.up.railway.app}"
 VERSION="${FEDORA_VERSION:-45}"
+IMAGE_ID="atdev/fedora-$VERSION"
 COMPOSE="${FEDORA_COMPOSE:-1.4}"
 if [[ -z "${NELROOT_HUB_PUBLISH_TOKEN:-}" || ${#NELROOT_HUB_PUBLISH_TOKEN} -lt 32 ]]; then echo "Set NELROOT_HUB_PUBLISH_TOKEN (32+ chars)." >&2; exit 1; fi
 [[ "$VERSION" =~ ^[0-9]+$ && "$COMPOSE" =~ ^[0-9]+([.][0-9]+)*$ ]] || { echo "Invalid Fedora version/compose" >&2; exit 2; }
