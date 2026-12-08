@@ -12,7 +12,7 @@ if (!fs.existsSync(binaryPath)) {
   process.stderr.write(
     "[NELRoot] Native executable is missing. npm blocked the postinstall script. Allow it and reinstall with: npm install -g nelroot --allow-scripts=nelroot\n"
   );
-  process.stderr.write("[NELRoot] If npm 12 keeps blocking scripts, allow this package for future global installs with: npm config set allow-scripts=nelroot --location=user\\n");
+  process.stderr.write("[NELRoot] If npm 12 keeps blocking scripts, allow this package for future global installs with: npm config set allow-scripts=nelroot --location=user\n");
   process.exit(1);
 }
 
