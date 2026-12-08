@@ -29,11 +29,13 @@ NELRoot now has an initial **server-environment metadata manager**. It can creat
 Install the official NELRoot CLI globally:
 
 ```bash
-npm install --global nelroot
+npm install --global nelroot --allow-scripts=nelroot
 nelroot --help
 ```
 
-The npm package is a lightweight launcher for the official Rust executable. During installation it downloads the matching GitHub Release asset and verifies its SHA-256 checksum before placing the native binary in the package. It does not replace the Rust runtime with a JavaScript implementation.\n\n**npm 12 and newer:** npm may block package lifecycle scripts by default. If installation reports that `nelroot` postinstall was blocked, reinstall with `npm install --global nelroot --allow-scripts=nelroot`. To allow the installer for future global installs, run `npm config set allow-scripts=nelroot --location=user`. Without the postinstall script, the launcher cannot find its native executable.
+The npm package is a lightweight launcher for the official Rust executable. During installation it downloads the matching GitHub Release asset and verifies its SHA-256 checksum before placing the native binary in the package. It does not replace the Rust runtime with a JavaScript implementation.
+
+**npm 12 and newer:** npm may block package lifecycle scripts by default. If installation reports that `nelroot` postinstall was blocked, reinstall with `npm install --global nelroot --allow-scripts=nelroot`. To allow the installer for future global installs, run `npm config set allow-scripts=nelroot --location=user`. Without the postinstall script, the launcher cannot find its native executable.
 
 The npm installer currently supports Linux x64/ARM64 with glibc, macOS x64/Apple Silicon, Windows x64, and Android ARM64 through Termux. Alpine/musl Linux and other architectures are not supported by the published npm binaries yet. The package version is kept in sync with the Rust release version.
 
