@@ -26,14 +26,33 @@ for cmd in curl sha256sum awk tar xz python3 umoci nelroot; do command -v "$cmd"
 mkdir -p "$WORK/rootfs"
 curl -fsSL --retry 3 "$BASE/$CHECKSUM" -o "$WORK/$CHECKSUM"
 
-# Fedora publishes OCI archives with a .oci.tar.xz suffix and a signed
-# CHECKSUM document using the "SHA256 (filename) = digest" format.
-NAME="$(awk '/^SHA256 \(Fedora-Container-Base-Generic-.*\.oci\.tar\.xz\) = / {sub(/^SHA256 \(/, ""); sub(/\) = .*$/, ""); print; exit}' "$WORK/$CHECKSUM")"
-[[ -n "$NAME" ]] || { echo "Fedora CHECKSUM has no Fedora Container Base OCI archive entry" >&2; exit 1; }
+# Fedora's signed CHECKSUM file uses "SHA256 (filename) = digest".
+# Parse the filename and digest independently so harmless whitespace or
+# checksum-file formatting changes do not make the publisher miss the image.
+readarray -t CHECKSUM_ENTRY < <(python3 - "$WORK/$CHECKSUM" <<'PY'
+import re
+import sys
+
+for line in open(sys.argv[1], encoding="utf-8"):
+    if "Fedora-Container-Base-Generic-" not in line or ".oci.tar.xz" not in line:
+        continue
+    filename = re.search(r"(Fedora-Container-Base-Generic-[^ )]+\.oci\.tar\.xz)", line)
+    digest = re.search(r"\b([a-fA-F0-9]{64})\b", line)
+    if filename and digest:
+        print(filename.group(1))
+        print(digest.group(1).lower())
+        break
+PY
+)
+NAME="${CHECKSUM_ENTRY[0]:-}"
+HASH="${CHECKSUM_ENTRY[1]:-}"
+[[ -n "$NAME" && "$HASH" =~ ^[[:xdigit:]]{64}$ ]] || {
+  echo "Fedora CHECKSUM has no parseable Container Base OCI archive entry for $ARCH." >&2
+  grep -E 'Fedora-Container-Base-Generic-.*oci\.tar\.xz' "$WORK/$CHECKSUM" >&2 || true
+  exit 1
+}
 URL="$BASE/$NAME"
 curl -fL --retry 3 "$URL" -o "$WORK/$NAME"
-HASH="$(awk -v n="$NAME" 'index($0, "SHA256 (" n ") = ") == 1 {sub(/^.* = /, ""); print; exit}' "$WORK/$CHECKSUM")"
-[[ "$HASH" =~ ^[[:xdigit:]]{64}$ ]] || { echo "No valid Fedora SHA256 for $NAME" >&2; exit 1; }
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
 # Fedora distributes an OCI image archive, not a plain rootfs tarball.
 nelroot_extract_rootfs "$WORK/$NAME" "$WORK/oci" xz
