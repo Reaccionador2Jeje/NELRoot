@@ -35,8 +35,11 @@ curl -fL --retry 3 "$URL" -o "$WORK/$NAME"
 HASH="$(awk -v n="$NAME" 'index($0, "SHA256 (" n ") = ") == 1 {sub(/^.* = /, ""); print; exit}' "$WORK/$CHECKSUM")"
 [[ "$HASH" =~ ^[[:xdigit:]]{64}$ ]] || { echo "No valid Fedora SHA256 for $NAME" >&2; exit 1; }
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
-nelroot_extract_rootfs "$WORK/$NAME" "$WORK/rootfs" xz
-nelroot_pack_rootfs "$WORK/rootfs" "$WORK/rootfs.tar.gz"
+# Fedora distributes an OCI image archive, not a plain rootfs tarball.
+nelroot_extract_rootfs "$WORK/$NAME" "$WORK/oci" xz
+umoci unpack --image "$WORK/oci:latest" "$WORK/unpacked"
+[[ -d "$WORK/unpacked/rootfs" ]] || { echo "umoci did not produce an OCI rootfs" >&2; exit 1; }
+nelroot_pack_rootfs "$WORK/unpacked/rootfs" "$WORK/rootfs.tar.gz"
 ROOT_HASH="$(sha256sum "$WORK/rootfs.tar.gz" | awk '{print $1}')"
 export HUB_ARCHIVE_PATH="$WORK/rootfs.tar.gz" HUB_ARCHIVE_SHA256="$ROOT_HASH" HUB_ARCHIVE_URL="$URL" HUB_MANIFEST_PATH="$WORK/manifest.json"
 export HUB_VERSION="$VERSION" HUB_COMPOSE="$COMPOSE" HUB_NARCH="$NARCH"
