@@ -34,6 +34,7 @@ nelroot_extract_rootfs() {
         --no-acls
         --no-xattrs
         --no-selinux
+        --warning=no-unknown-keyword
         --delay-directory-restore
     )
 
