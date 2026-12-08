@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 # Official Fedora Container Base publisher. Optional: FEDORA_VERSION, FEDORA_COMPOSE.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/rootfs-archive.sh"
+nelroot_require_rootfs_privilege
+
 HUB_URL="${NELROOT_HUB_URL:-https://nelroot-image-hub-production.up.railway.app}"
 VERSION="${FEDORA_VERSION:-45}"
 COMPOSE="${FEDORA_COMPOSE:-1.4}"
@@ -16,7 +20,7 @@ esac
 BASE="https://dl.fedoraproject.org/pub/fedora/$TREE/$VERSION/Container/$ARCH/images"
 CHECKSUM="Fedora-Container-$VERSION-$COMPOSE-$ARCH-CHECKSUM"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nelroot-fedora.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+trap 'nelroot_remove_rootfs_tree "$WORK" 2>/dev/null || true' EXIT
 for cmd in curl sha256sum awk tar xz python3 nelroot; do command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }; done
 mkdir -p "$WORK/rootfs"
 curl -fsSL --retry 3 "$BASE/$CHECKSUM" -o "$WORK/$CHECKSUM"
@@ -27,8 +31,8 @@ curl -fL --retry 3 "$URL" -o "$WORK/$NAME"
 HASH="$(awk -v n="$NAME" '$2 == n || $2 == "*" n {print $1; exit}' "$WORK/$CHECKSUM")"
 [[ "$HASH" =~ ^[[:xdigit:]]{64}$ ]] || { echo "No valid Fedora SHA256 for $NAME" >&2; exit 1; }
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
-tar --no-same-owner --no-same-permissions --mode='u+rwX' --delay-directory-restore -xJf "$WORK/$NAME" -C "$WORK/rootfs"
-tar --numeric-owner -czf "$WORK/rootfs.tar.gz" -C "$WORK/rootfs" .
+nelroot_extract_rootfs "$WORK/$NAME" "$WORK/rootfs" xz
+nelroot_pack_rootfs "$WORK/rootfs" "$WORK/rootfs.tar.gz"
 ROOT_HASH="$(sha256sum "$WORK/rootfs.tar.gz" | awk '{print $1}')"
 export HUB_ARCHIVE_PATH="$WORK/rootfs.tar.gz" HUB_ARCHIVE_SHA256="$ROOT_HASH" HUB_ARCHIVE_URL="$URL" HUB_MANIFEST_PATH="$WORK/manifest.json"
 export HUB_VERSION="$VERSION" HUB_COMPOSE="$COMPOSE" HUB_NARCH="$NARCH"
