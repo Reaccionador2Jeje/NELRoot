@@ -89,8 +89,20 @@ command-line argument:
     unset NELROOT_HUB_PUBLISH_TOKEN
 
 Before uploading, the client validates the manifest, verifies the archive's
-exact size and SHA-256, and enforces the 512 MiB artifact limit. The server
-stores the archive by digest and publishes an immutable manifest/catalog entry.
+exact size and SHA-256, and enforces the 512 MiB artifact limit. The default CLI publisher stores the archive by digest on the Hub server and
+publishes an immutable manifest/catalog entry. The official distribution
+publisher workflows use a lower-disk mode: they upload the verified archive as
+an asset in this repository's GitHub Releases, then send only the manifest to
+the Hub. The Hub accepts external URLs only under
+`https://github.com/Reaccionador2Jeje/NELRoot/releases/download/`; it stores
+the manifest and catalog metadata without retaining a second copy of the
+rootfs archive. NELRoot still verifies the downloaded archive's exact size and
+SHA-256 before import.
+
+GitHub Release assets are not unlimited storage or a guaranteed permanent
+free object-storage service. Each archive must remain within GitHub's per-asset
+limits and GitHub may apply account or repository usage policies. The workflow
+requires the repository's `GITHUB_TOKEN` with `contents: write` permission.
 A published image ID cannot be reused for the same architecture. The same
 logical image ID may be published once per supported architecture.
 
