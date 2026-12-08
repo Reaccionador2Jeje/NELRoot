@@ -15,7 +15,7 @@ if [[ -z "${NELROOT_HUB_PUBLISH_TOKEN:-}" || ${#NELROOT_HUB_PUBLISH_TOKEN} -lt 3
 case "${1:-x86_64}" in
  x86_64) ARCH=x86_64; NARCH=x86_64 ;;
  aarch64) ARCH=aarch64; NARCH=aarch64 ;;
- armv7l) ARCH=armv7l; NARCH=armv7 ;;
+ armv7l|armv7) ARCH=armv7l; NARCH=armv7 ;;
  *) echo "Usage: $0 [x86_64|aarch64|armv7l]" >&2; exit 2 ;;
 esac
 SUFFIX=""; [[ "$LIBC" == musl ]] && SUFFIX="-musl"
@@ -28,7 +28,9 @@ for cmd in curl sha256sum awk tar xz python3 nelroot; do command -v "$cmd" >/dev
 mkdir -p "$WORK/rootfs"
 curl -fsSL --retry 3 "$BASE/sha256sum.txt" -o "$WORK/sha256sum.txt"
 curl -fL --retry 3 "$URL" -o "$WORK/$NAME"
-HASH="$(awk -v n="$NAME" '$2 == n || $2 == "*" n {print $1; exit}' "$WORK/sha256sum.txt")"
+
+# Void uses BSD-style lines: SHA256 (filename) = digest
+HASH="$(awk -v n="$NAME" 'index($0, "SHA256 (" n ") = ") == 1 {sub(/^.* = /, ""); print; exit}' "$WORK/sha256sum.txt")"
 [[ "$HASH" =~ ^[[:xdigit:]]{64}$ ]] || { echo "No valid Void checksum for $NAME" >&2; exit 1; }
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
 nelroot_extract_rootfs "$WORK/$NAME" "$WORK/rootfs" xz
