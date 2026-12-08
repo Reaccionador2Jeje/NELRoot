@@ -382,6 +382,8 @@ async fn publish_manifest(
                 && url.path().starts_with(
                     "/Reaccionador2Jeje/NELRoot/releases/download/"
                 )
+                && url.query().is_none()
+                && url.fragment().is_none()
                 && url.path().len()
                     > "/Reaccionador2Jeje/NELRoot/releases/download/".len()
         });
