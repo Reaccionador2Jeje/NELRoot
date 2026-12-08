@@ -24,6 +24,19 @@ NELRoot now has an initial **server-environment metadata manager**. It can creat
 
 ## Install
 
+### npm (Node.js)
+
+Install the official NELRoot CLI globally:
+
+```bash
+npm install --global nelroot
+nelroot --help
+```
+
+The npm package is a lightweight launcher for the official Rust executable. During installation it downloads the matching GitHub Release asset and verifies its SHA-256 checksum before placing the native binary in the package. It does not replace the Rust runtime with a JavaScript implementation.
+
+The npm installer currently supports Linux x64/ARM64 with glibc, macOS x64/Apple Silicon, Windows x64, and Android ARM64 through Termux. Alpine/musl Linux and other architectures are not supported by the published npm binaries yet. The package version is kept in sync with the Rust release version.
+
 Download the latest installer from the [GitHub Releases](https://github.com/Reaccionador2Jeje/NELRoot/releases/latest) page.
 
 ### Linux, macOS and Android (Termux)
