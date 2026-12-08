@@ -10,6 +10,10 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
 jobs:
   publish:
     name: Validate and publish package
@@ -34,8 +38,22 @@ jobs:
           node --check scripts/npm-install.js
           npm test
 
+      - name: Verify matching GitHub Release assets exist
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          BASE="https://github.com/Reaccionador2Jeje/NELRoot/releases/download/v${VERSION}"
+          for ASSET in \
+            nelroot-linux-x86_64.tar.gz nelroot-linux-x86_64.sha256 \
+            nelroot-linux-aarch64.tar.gz nelroot-linux-aarch64.sha256 \
+            nelroot-android-aarch64.tar.gz nelroot-android-aarch64.sha256 \
+            nelroot-macos-x86_64.tar.gz nelroot-macos-x86_64.sha256 \
+            nelroot-macos-aarch64.tar.gz nelroot-macos-aarch64.sha256 \
+            nelroot-windows-x86_64.zip nelroot-windows-x86_64.sha256; do
+            curl --fail --silent --show-error --location --head "${BASE}/${ASSET}" >/dev/null
+          done
+
       - name: Inspect package contents
         run: npm pack --dry-run
 
-      - name: Publish with npm Trusted Publishing
-        run: npm publish --access public
+      - name: Publish with npm Trusted Publishing and provenance
+        run: npm publish --access public --provenance
