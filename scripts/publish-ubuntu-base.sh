@@ -6,6 +6,8 @@ set -Eeuo pipefail
 # Required: curl, sha256sum, python3, nelroot, NELROOT_HUB_PUBLISH_TOKEN
 
 readonly HUB_URL="${NELROOT_HUB_URL:-https://nelroot-image-hub-production.up.railway.app}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/github-release-artifacts.sh"
 readonly UBUNTU_RELEASE="24.04"
 readonly UBUNTU_POINT_RELEASE="24.04.5"
 readonly UBUNTU_BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/releases/${UBUNTU_RELEASE}/release"
@@ -125,7 +127,7 @@ echo "==> Validating NELRoot manifest..."
 nelroot image hub-manifest-validate "$MANIFEST_PATH"
 
 echo "==> Publishing Ubuntu Base to the first-party NELRoot Image Hub..."
-nelroot image hub-publish "$MANIFEST_PATH" "$ARCHIVE_PATH" --hub "$HUB_URL"
+nelroot_publish_github_release_artifact "$MANIFEST_PATH" "$ARCHIVE_PATH" "$HUB_URL" atdev/ubuntu-24.04.5 "$NELROOT_ARCH" "24.04.5"
 
 echo "==> Confirming the image is visible in the Hub catalog..."
 nelroot image hub-remote-search ubuntu --hub "$HUB_URL" --architecture "$NELROOT_ARCH"
