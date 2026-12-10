@@ -78,3 +78,16 @@ jobs:
         run: |
           nelroot image hub-remote-search void --hub "$NELROOT_HUB_URL"
           nelroot image hub-remote-search fedora --hub "$NELROOT_HUB_URL"
+
+      - name: Pull x86_64 images for runtime smoke tests
+        run: |
+          nelroot image hub-pull atdev/void-${VOID_RELEASE_DATE}-glibc --hub "$NELROOT_HUB_URL" --architecture x86_64 --name void-smoke
+          nelroot image hub-pull atdev/fedora-${FEDORA_VERSION} --hub "$NELROOT_HUB_URL" --architecture x86_64 --name fedora-smoke
+
+      - name: Test Void rootless environment
+        run: |
+          nelroot run-rootless void-smoke -- /bin/sh -c 'test -r /etc/os-release && grep -qi "^ID=void$" /etc/os-release && uname -m && printf "Void rootless environment: OK\\n"'
+
+      - name: Test Fedora rootless environment
+        run: |
+          nelroot run-rootless fedora-smoke -- /bin/sh -c 'test -r /etc/os-release && grep -qi "^ID=fedora$" /etc/os-release && uname -m && printf "Fedora rootless environment: OK\\n"'
