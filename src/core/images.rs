@@ -292,6 +292,7 @@ fn unpack_rootfs_archive(
     let decoder = flate2::read::GzDecoder::new(input);
     let mut archive = tar::Archive::new(decoder);
     let mut symlinks = Vec::<(PathBuf, PathBuf)>::new();
+    let mut directories = Vec::<(PathBuf, u32)>::new();
 
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -303,7 +304,9 @@ fn unpack_rootfs_archive(
             return Err(format!("archive contains an unsafe path: {}", entry_path.display()).into());
         }
 
-        if entry.header().entry_type().is_symlink() {
+        let entry_type = entry.header().entry_type();
+
+        if entry_type.is_symlink() {
             let target = entry
                 .link_name()?
                 .ok_or_else(|| format!("symlink has no target: {}", entry_path.display()))?
@@ -313,7 +316,15 @@ fn unpack_rootfs_archive(
             continue;
         }
 
-        let entry_type = entry.header().entry_type();
+        // Do not apply restrictive directory modes until every child has
+        // been extracted. Fedora and other rootfs archives commonly contain
+        // directories with mode 000/0500; restoring those modes immediately
+        // makes later regular-file entries fail with PermissionDenied.
+        if entry_type.is_dir() {
+            let mode = entry.header().mode()?;
+            directories.push((entry_path, mode));
+            continue;
+        }
         let unpacked = entry.unpack_in(staging).map_err(|error| {
             let link_target = entry
                 .link_name()
@@ -337,6 +348,12 @@ fn unpack_rootfs_archive(
             )
             .into());
         }
+    }
+
+    // Create all archived directories with the process' normal umask first.
+    // Their archived permissions are restored only after files and symlinks.
+    for (directory_path, _) in &directories {
+        fs::create_dir_all(staging.join(directory_path))?;
     }
 
     #[cfg(unix)]
@@ -373,6 +390,20 @@ fn unpack_rootfs_archive(
     #[cfg(not(unix))]
     if !symlinks.is_empty() {
         return Err("Linux rootfs symlink extraction requires a Unix host".into());
+    }
+
+    // Match GNU tar's --delay-directory-restore behavior: apply modes deepest
+    // first, after all children have been written, so mode 000 parents cannot
+    // block extraction of later entries.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        directories.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+        for (directory_path, mode) in directories {
+            let directory = staging.join(directory_path);
+            fs::set_permissions(&directory, fs::Permissions::from_mode(mode & 0o7777))?;
+        }
     }
 
     Ok(())
