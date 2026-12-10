@@ -201,7 +201,7 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "service": "NELRoot Image Hub",
         "status": "ok",
-        "storage": "s3-compatible",
+        "storage": "object-store",
         "api_version": 1
     }))
 }
@@ -461,6 +461,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "local" => {
             let local_dir = required_env("NELROOT_HUB_LOCAL_DIR")?;
+            std::fs::create_dir_all(&local_dir)?;
             Arc::new(LocalFileSystem::new_with_prefix(local_dir)?)
         }
         _ => return Err("NELROOT_HUB_STORAGE_BACKEND must be 'garage' or 'local'".into()),
