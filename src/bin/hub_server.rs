@@ -1,8 +1,8 @@
-//! First-party NELRoot Image Hub HTTP service.
+//! First-party NELRoot Image Hub HTTP service backed by S3-compatible object storage.
 //!
-//! Run with NELROOT_HUB_DATA_DIR, NELROOT_HUB_PUBLIC_URL and
-//! NELROOT_HUB_PUBLISH_TOKEN configured. Public reads are unauthenticated;
-//! artifact uploads and manifest publication require the bearer token.
+//! Garage is configured through NELROOT_HUB_S3_* environment variables.
+//! Public reads are unauthenticated; uploads and manifest publication require
+//! the bearer token. Artifacts and metadata are immutable/content-addressed.
 
 use axum::{
     Json, Router,
@@ -13,11 +13,11 @@ use axum::{
     routing::{get, post},
 };
 use nelroot::core::hub::{self, HubCatalog, HubCatalogEntry, HubManifest};
+use object_store::{ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, path::Path as ObjectPath};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     env,
-    path::{Path as FsPath, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -25,7 +25,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
-use tokio::{fs, net::TcpListener, sync::Mutex};
+use tokio::{net::TcpListener, sync::Mutex};
 
 const MAX_ARTIFACT_BYTES: usize = 512 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
@@ -33,7 +33,7 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 struct AppState {
-    root: PathBuf,
+    store: Arc<dyn ObjectStore>,
     public_url: String,
     publish_token: Arc<String>,
     catalog_lock: Arc<Mutex<()>>,
@@ -85,20 +85,15 @@ fn valid_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn artifact_path(state: &AppState, digest: &str) -> PathBuf {
-    state
-        .root
-        .join("artifacts")
-        .join(format!("{digest}.tar.gz"))
+fn artifact_key(digest: &str) -> String {
+    format!("artifacts/{digest}.tar.gz")
 }
 
-fn manifest_path(state: &AppState, digest: &str) -> PathBuf {
-    state.root.join("manifests").join(format!("{digest}.json"))
+fn manifest_key(digest: &str) -> String {
+    format!("manifests/{digest}.json")
 }
 
-fn catalog_path(state: &AppState) -> PathBuf {
-    state.root.join("catalog.json")
-}
+const CATALOG_KEY: &str = "catalog.json";
 
 fn authorized(headers: &HeaderMap, state: &AppState) -> bool {
     let Some(token) = headers
@@ -125,57 +120,53 @@ fn require_auth(headers: &HeaderMap, state: &AppState) -> ApiResult<()> {
     }
 }
 
-async fn write_atomic(path: &FsPath, bytes: &[u8]) -> ApiResult<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| api_error(StatusCode::INTERNAL_SERVER_ERROR, "invalid storage path"))?;
-    fs::create_dir_all(parent)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+fn storage_error(error: object_store::Error, missing_message: &str) -> ApiError {
+    match error {
+        object_store::Error::NotFound { .. } => {
+            api_error(StatusCode::NOT_FOUND, missing_message)
+        }
+        other => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Garage object storage error: {other}"),
+        ),
+    }
+}
 
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
+async fn read_object(state: &AppState, key: &str, missing_message: &str) -> ApiResult<Bytes> {
+    let path = ObjectPath::from(key);
+    let result = state
+        .store
+        .get(&path)
+        .await
+        .map_err(|error| storage_error(error, missing_message))?;
+    result
+        .bytes()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
+async fn write_object(state: &AppState, key: &str, bytes: &[u8]) -> ApiResult<()> {
+    state
+        .store
+        .put(&ObjectPath::from(key), bytes.to_vec().into())
+        .await
+        .map_err(|error| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "invalid storage filename",
+                format!("could not write Garage object: {error}"),
             )
         })?;
-    // Each concurrent request gets its own temporary path, even when it writes
-    // the same content-addressed destination at the same time.
-    let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = parent.join(format!(
-        ".{file_name}.{}.{sequence}.tmp",
-        std::process::id()
-    ));
-    fs::write(&temporary, bytes)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    if let Err(error) = fs::rename(&temporary, path).await {
-        let _ = fs::remove_file(&temporary).await;
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("could not atomically store file: {error}"),
-        ));
-    }
     Ok(())
 }
 
 async fn load_catalog_file(state: &AppState) -> ApiResult<HubCatalog> {
-    let path = catalog_path(state);
-    let metadata = fs::metadata(&path)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES as u64 {
+    let bytes = read_object(state, CATALOG_KEY, "catalog not found").await?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "stored catalog exceeds the 8 MiB metadata limit",
         ));
     }
-    let bytes = fs::read(&path)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     let catalog: HubCatalog = serde_json::from_slice(&bytes)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     hub::validate_catalog(&catalog)
@@ -183,26 +174,20 @@ async fn load_catalog_file(state: &AppState) -> ApiResult<HubCatalog> {
     Ok(catalog)
 }
 
-async fn verify_artifact(state: &AppState, digest: &str) -> ApiResult<Vec<u8>> {
+async fn verify_artifact(state: &AppState, digest: &str) -> ApiResult<Bytes> {
     if !valid_digest(digest) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "invalid SHA-256 identifier",
         ));
     }
-    let path = artifact_path(state, digest);
-    let metadata = fs::metadata(&path)
-        .await
-        .map_err(|_| api_error(StatusCode::NOT_FOUND, "artifact not found"))?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_ARTIFACT_BYTES as u64 {
+    let bytes = read_object(state, &artifact_key(digest), "artifact not found").await?;
+    if bytes.is_empty() || bytes.len() > MAX_ARTIFACT_BYTES {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "stored artifact has an invalid size or file type",
+            "stored artifact has an invalid size",
         ));
     }
-    let bytes = fs::read(path)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     if digest_hex(&bytes) != digest {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -216,6 +201,7 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "service": "NELRoot Image Hub",
         "status": "ok",
+        "storage": "s3-compatible",
         "api_version": 1
     }))
 }
@@ -234,19 +220,13 @@ async fn get_manifest(
             "invalid manifest SHA-256",
         ));
     }
-    let path = manifest_path(&state, &digest);
-    let metadata = fs::metadata(&path)
-        .await
-        .map_err(|_| api_error(StatusCode::NOT_FOUND, "manifest not found"))?;
-    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES as u64 {
+    let bytes = read_object(&state, &manifest_key(&digest), "manifest not found").await?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "stored manifest exceeds the 8 MiB metadata limit",
         ));
     }
-    let bytes = fs::read(path)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     if digest_hex(&bytes) != digest {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -258,9 +238,6 @@ async fn get_manifest(
     hub::validate_manifest(&manifest)
         .map_err(|error| api_error(StatusCode::UNPROCESSABLE_ENTITY, error))?;
 
-    // The manifest digest covers the exact stored bytes. Returning Json<T>
-    // would serialize the parsed value again and could change whitespace or
-    // key formatting, causing clients to reject a valid content-addressed file.
     let mut response = Response::new(axum::body::Body::from(bytes));
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
@@ -318,19 +295,22 @@ async fn upload_artifact(
         ));
     }
 
-    let path = artifact_path(&state, &digest);
-    let stored = if path.exists() {
-        let existing = verify_artifact(&state, &digest).await?;
-        if existing.as_slice() != body.as_ref() {
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "immutable artifact identifier already exists with different content",
-            ));
+    let key = artifact_key(&digest);
+    let stored = match read_object(&state, &key, "artifact not found").await {
+        Ok(existing) => {
+            if existing.as_ref() != body.as_ref() {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "immutable artifact identifier already exists with different content",
+                ));
+            }
+            false
         }
-        false
-    } else {
-        write_atomic(&path, &body).await?;
-        true
+        Err(error) if error.0 == StatusCode::NOT_FOUND => {
+            write_object(&state, &key, &body).await?;
+            true
+        }
+        Err(error) => return Err(error),
     };
 
     Ok((
@@ -369,36 +349,15 @@ async fn publish_manifest(
     let artifact_digest = manifest.image.rootfs.sha256.to_ascii_lowercase();
     manifest.image.rootfs.sha256 = artifact_digest.clone();
 
-    // Large rootfs archives may live in the project's official GitHub Releases.
-    // The publisher verifies the local archive before uploading it. The Hub
-    // stores only the manifest/catalog metadata, avoiding duplicate disk usage.
-    let external_release_url = reqwest::Url::parse(&manifest.image.rootfs.download_url)
-        .ok()
-        .filter(|url| {
-            url.scheme() == "https"
-                && url.host_str() == Some("github.com")
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.path().starts_with(
-                    "/Reaccionador2Jeje/NELRoot/releases/download/"
-                )
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && url.path().len()
-                    > "/Reaccionador2Jeje/NELRoot/releases/download/".len()
-        });
-
-    if external_release_url.is_none() {
-        let artifact = verify_artifact(&state, &artifact_digest).await?;
-        if artifact.len() as u64 != manifest.image.rootfs.size_bytes {
-            return Err(api_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "manifest rootfs size_bytes does not match the stored artifact",
-            ));
-        }
-        manifest.image.rootfs.download_url =
-            format!("{}/v1/artifacts/{artifact_digest}", state.public_url);
+    let artifact = verify_artifact(&state, &artifact_digest).await?;
+    if artifact.len() as u64 != manifest.image.rootfs.size_bytes {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "manifest rootfs size_bytes does not match the stored artifact",
+        ));
     }
+    manifest.image.rootfs.download_url =
+        format!("{}/v1/artifacts/{artifact_digest}", state.public_url);
     hub::validate_manifest(&manifest)
         .map_err(|error| api_error(StatusCode::UNPROCESSABLE_ENTITY, error))?;
 
@@ -428,7 +387,7 @@ async fn publish_manifest(
         tags: manifest.image.tags.clone(),
     };
 
-    write_atomic(&manifest_path(&state, &manifest_digest), &manifest_bytes).await?;
+    write_object(&state, &manifest_key(&manifest_digest), &manifest_bytes).await?;
     catalog.images.push(entry);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -439,7 +398,7 @@ async fn publish_manifest(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let catalog_bytes = serde_json::to_vec_pretty(&catalog)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    write_atomic(&catalog_path(&state), &catalog_bytes).await?;
+    write_object(&state, CATALOG_KEY, &catalog_bytes).await?;
 
     Ok((
         StatusCode::CREATED,
@@ -458,9 +417,6 @@ fn required_env(name: &str) -> Result<String, Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = PathBuf::from(
-        env::var_os("NELROOT_HUB_DATA_DIR").unwrap_or_else(|| "./nelroot-hub-data".into()),
-    );
     let public_url = required_env("NELROOT_HUB_PUBLIC_URL")?
         .trim_end_matches('/')
         .to_string();
@@ -473,31 +429,67 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("NELROOT_HUB_PUBLIC_URL must be an HTTPS URL without credentials".into());
     }
 
+    let endpoint = required_env("NELROOT_HUB_S3_ENDPOINT")?;
+    let parsed_endpoint = reqwest::Url::parse(&endpoint)?;
+    if !matches!(parsed_endpoint.scheme(), "https" | "http")
+        || parsed_endpoint.host_str().is_none()
+        || !parsed_endpoint.username().is_empty()
+        || parsed_endpoint.password().is_some()
+        || parsed_endpoint.query().is_some()
+        || parsed_endpoint.fragment().is_some()
+    {
+        return Err("NELROOT_HUB_S3_ENDPOINT must be an HTTP(S) endpoint URL without credentials, query or fragment".into());
+    }
+    if parsed_endpoint.scheme() == "http"
+        && env::var("NELROOT_HUB_S3_ALLOW_HTTP").as_deref() != Ok("true")
+    {
+        return Err("HTTP Garage endpoints require NELROOT_HUB_S3_ALLOW_HTTP=true; use HTTPS in production".into());
+    }
+
+    let store = AmazonS3Builder::new()
+        .with_bucket_name(required_env("NELROOT_HUB_S3_BUCKET")?)
+        .with_region(env::var("NELROOT_HUB_S3_REGION").unwrap_or_else(|_| "garage".into()))
+        .with_endpoint(endpoint)
+        .with_access_key_id(required_env("NELROOT_HUB_S3_ACCESS_KEY_ID")?)
+        .with_secret_access_key(required_env("NELROOT_HUB_S3_SECRET_ACCESS_KEY")?)
+        .with_allow_http(parsed_endpoint.scheme() == "http")
+        .build()?;
+
     let publish_token = required_env("NELROOT_HUB_PUBLISH_TOKEN")?;
     if publish_token.len() < 32 {
         return Err("NELROOT_HUB_PUBLISH_TOKEN must contain at least 32 bytes".into());
     }
-    let bind = env::var("NELROOT_HUB_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
+    let bind = env::var("NELROOT_HUB_BIND").unwrap_or_else(|_| "0.0.0.0:8787".into());
 
-    fs::create_dir_all(root.join("artifacts")).await?;
-    fs::create_dir_all(root.join("manifests")).await?;
-    let catalog_file = root.join("catalog.json");
-    if !catalog_file.exists() {
-        let initial = HubCatalog {
-            schema_version: 1,
-            generated_at: "unix:0".into(),
-            images: Vec::new(),
-        };
-        fs::write(&catalog_file, serde_json::to_vec_pretty(&initial)?).await?;
+    let initial_catalog = HubCatalog {
+        schema_version: 1,
+        generated_at: "unix:0".into(),
+        images: Vec::new(),
+    };
+    match store.get(&ObjectPath::from(CATALOG_KEY)).await {
+        Ok(_) => {}
+        Err(object_store::Error::NotFound { .. }) => {
+            store
+                .put(
+                    &ObjectPath::from(CATALOG_KEY),
+                    serde_json::to_vec_pretty(&initial_catalog)?.into(),
+                )
+                .await?;
+        }
+        Err(error) => return Err(error.into()),
     }
-    hub::load_catalog(&catalog_file)?;
 
     let state = AppState {
-        root,
+        store: Arc::new(store),
         public_url,
         publish_token: Arc::new(publish_token),
         catalog_lock: Arc::new(Mutex::new(())),
     };
+
+    // Validate the persisted catalog before accepting traffic.
+    load_catalog_file(&state).await.map_err(|error| {
+        format!("could not load NELRoot Hub catalog from Garage: {}", error.1)
+    })?;
 
     let app = Router::new()
         .route("/healthz", get(health))
@@ -514,6 +506,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(&bind).await?;
     println!("NELRoot Image Hub listening on http://{bind}");
     println!("Public URL configured as {parsed_url}");
+    println!("Object storage: Garage / S3-compatible API");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
