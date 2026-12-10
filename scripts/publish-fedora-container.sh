@@ -59,8 +59,17 @@ printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
 # Fedora distributes an OCI image archive, not a plain rootfs tarball.
 mkdir -p "$WORK/oci"
 nelroot_extract_rootfs "$WORK/$NAME" "$WORK/oci" xz
+# Fedora's OCI archive does not guarantee a "latest" tag. Discover the
+# reference embedded in index.json and unpack the first available image tag.
+readarray -t OCI_TAGS < <(umoci ls --layout "$WORK/oci")
+OCI_TAG="${OCI_TAGS[0]:-}"
+[[ -n "$OCI_TAG" ]] || {
+  echo "Fedora OCI archive contains no image tags." >&2
+  exit 1
+}
+echo "Unpacking Fedora OCI tag: $OCI_TAG"
 # Unpack the OCI layer as root so ownership and image metadata are handled consistently.
-nelroot_privileged umoci unpack --image "$WORK/oci:latest" "$WORK/unpacked"
+nelroot_privileged umoci unpack --image "$WORK/oci:$OCI_TAG" "$WORK/unpacked"
 [[ -d "$WORK/unpacked/rootfs" ]] || { echo "umoci did not produce an OCI rootfs" >&2; exit 1; }
 nelroot_pack_rootfs "$WORK/unpacked/rootfs" "$WORK/rootfs.tar.gz"
 ROOT_HASH="$(sha256sum "$WORK/rootfs.tar.gz" | awk '{print $1}')"
