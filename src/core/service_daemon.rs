@@ -8,8 +8,8 @@
 #[cfg(target_os = "linux")]
 use crate::core::{
     config,
-    service_manifest::ServiceManifest,
     service_manager::{ServiceLogEntry, ServiceRuntime, ServiceStatus},
+    service_manifest::ServiceManifest,
 };
 #[cfg(target_os = "linux")]
 use serde::{Deserialize, Serialize};
@@ -111,7 +111,12 @@ pub fn run_foreground() -> Result<(), Box<dyn std::error::Error>> {
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o600))?;
     // flock is released by the kernel when the daemon exits or crashes, so a
     // stale lock file never prevents the next daemon from starting.
-    let lock_result = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock_file), libc::LOCK_EX | libc::LOCK_NB) };
+    let lock_result = unsafe {
+        libc::flock(
+            std::os::fd::AsRawFd::as_raw_fd(&lock_file),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
     if lock_result != 0 {
         return Err("another NELRoot service daemon already owns the runtime lock".into());
     }
@@ -175,7 +180,10 @@ fn handle_connection(
     let mut line = String::new();
     reader.read_line(&mut line)?;
     if line.len() as u64 > MAX_REQUEST_BYTES {
-        write_response(&mut stream, DaemonResponse::Error("request exceeds 1 MiB".to_owned()))?;
+        write_response(
+            &mut stream,
+            DaemonResponse::Error("request exceeds 1 MiB".to_owned()),
+        )?;
         return Ok(());
     }
     let request = match serde_json::from_str::<DaemonRequest>(&line) {
@@ -190,23 +198,38 @@ fn handle_connection(
     };
 
     let response = match request {
-        DaemonRequest::Register { environment, manifest } => runtime
+        DaemonRequest::Register {
+            environment,
+            manifest,
+        } => runtime
             .register_server_manifest(&environment, &manifest)
             .map(DaemonResponse::Statuses)
             .map_err(|error| error.to_string()),
-        DaemonRequest::Start { environment, service } => runtime
+        DaemonRequest::Start {
+            environment,
+            service,
+        } => runtime
             .start(&environment, &service)
             .map(DaemonResponse::Status)
             .map_err(|error| error.to_string()),
-        DaemonRequest::Stop { environment, service } => runtime
+        DaemonRequest::Stop {
+            environment,
+            service,
+        } => runtime
             .stop(&environment, &service)
             .map(DaemonResponse::Status)
             .map_err(|error| error.to_string()),
-        DaemonRequest::Restart { environment, service } => runtime
+        DaemonRequest::Restart {
+            environment,
+            service,
+        } => runtime
             .restart(&environment, &service)
             .map(DaemonResponse::Status)
             .map_err(|error| error.to_string()),
-        DaemonRequest::Status { environment, service } => runtime
+        DaemonRequest::Status {
+            environment,
+            service,
+        } => runtime
             .status(&environment, &service)
             .map(DaemonResponse::Status)
             .map_err(|error| error.to_string()),
@@ -214,7 +237,10 @@ fn handle_connection(
             .list(&environment)
             .map(DaemonResponse::Statuses)
             .map_err(|error| error.to_string()),
-        DaemonRequest::Logs { environment, service } => runtime
+        DaemonRequest::Logs {
+            environment,
+            service,
+        } => runtime
             .logs(&environment, &service)
             .map(DaemonResponse::Logs)
             .map_err(|error| error.to_string()),

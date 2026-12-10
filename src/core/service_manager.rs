@@ -76,7 +76,9 @@ impl ServiceManager {
         manifest.validate()?;
 
         if self.services.keys().any(|(name, _)| name == environment) {
-            return Err(format!("services are already registered for '{environment}'"));
+            return Err(format!(
+                "services are already registered for '{environment}'"
+            ));
         }
 
         let mut inserted = Vec::with_capacity(manifest.services.len());
@@ -211,9 +213,7 @@ impl ServiceManager {
         exit_code: i32,
     ) -> Result<(), String> {
         let managed = self.get_mut(environment, service)?;
-        if managed.state != ServiceState::Running
-            && managed.state != ServiceState::StopRequested
-        {
+        if managed.state != ServiceState::Running && managed.state != ServiceState::StopRequested {
             return Err("only a running service can report process exit".to_owned());
         }
         managed.process_id = None;
@@ -249,7 +249,12 @@ impl ServiceManager {
     }
 
     pub fn logs(&self, environment: &str, service: &str) -> Result<Vec<ServiceLogEntry>, String> {
-        Ok(self.get(environment, service)?.logs.iter().cloned().collect())
+        Ok(self
+            .get(environment, service)?
+            .logs
+            .iter()
+            .cloned()
+            .collect())
     }
 
     fn get(&self, environment: &str, service: &str) -> Result<&ManagedService, String> {
@@ -258,11 +263,7 @@ impl ServiceManager {
             .ok_or_else(|| format!("unknown service '{environment}/{service}'"))
     }
 
-    fn get_mut(
-        &mut self,
-        environment: &str,
-        service: &str,
-    ) -> Result<&mut ManagedService, String> {
+    fn get_mut(&mut self, environment: &str, service: &str) -> Result<&mut ManagedService, String> {
         self.services
             .get_mut(&(environment.to_owned(), service.to_owned()))
             .ok_or_else(|| format!("unknown service '{environment}/{service}'"))
@@ -428,11 +429,7 @@ impl ServiceRuntime {
         self.start(environment, service)
     }
 
-    pub fn status(
-        &mut self,
-        environment: &str,
-        service: &str,
-    ) -> Result<ServiceStatus, String> {
+    pub fn status(&mut self, environment: &str, service: &str) -> Result<ServiceStatus, String> {
         self.poll()?;
         self.manager
             .inspect(environment, service)

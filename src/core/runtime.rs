@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, path::{Path, PathBuf}, process::ExitStatus};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::ExitStatus,
+};
 
 #[cfg(target_os = "linux")]
 use std::{ffi::CString, io, process::Command};
@@ -67,7 +71,9 @@ impl RootlessProcess {
         use std::os::unix::process::ExitStatusExt;
 
         if !self.running {
-            return Err(io::Error::other("rootless guest process was already reaped"));
+            return Err(io::Error::other(
+                "rootless guest process was already reaped",
+            ));
         }
         let status = wait_for_child(self.pid)?;
         self.running = false;
@@ -96,7 +102,10 @@ impl RootlessProcess {
     /// Ask the guest process group to stop, then force termination after a bounded grace period.
     ///
     /// The supervisor remains owned and is always reaped before this method returns.
-    pub fn terminate_gracefully(&mut self, grace_period: std::time::Duration) -> io::Result<ExitStatus> {
+    pub fn terminate_gracefully(
+        &mut self,
+        grace_period: std::time::Duration,
+    ) -> io::Result<ExitStatus> {
         if let Some(status) = self.try_wait()? {
             return Ok(status);
         }

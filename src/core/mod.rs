@@ -12,10 +12,10 @@ pub mod process;
 pub mod registry;
 pub mod runtime;
 pub mod server;
-pub mod service_manifest;
-pub mod service_manager;
 #[cfg(target_os = "linux")]
 pub mod service_daemon;
+pub mod service_manager;
+pub mod service_manifest;
 
 pub mod abi;
 pub mod address_space;
