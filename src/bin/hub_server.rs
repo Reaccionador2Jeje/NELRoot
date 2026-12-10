@@ -13,7 +13,9 @@ use axum::{
     routing::{get, post},
 };
 use nelroot::core::hub::{self, HubCatalog, HubCatalogEntry, HubManifest};
-use object_store::{ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem, path::Path as ObjectPath};
+use object_store::{
+    ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem, path::Path as ObjectPath,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -118,9 +120,7 @@ fn require_auth(headers: &HeaderMap, state: &AppState) -> ApiResult<()> {
 
 fn storage_error(error: object_store::Error, missing_message: &str) -> ApiError {
     match error {
-        object_store::Error::NotFound { .. } => {
-            api_error(StatusCode::NOT_FOUND, missing_message)
-        }
+        object_store::Error::NotFound { .. } => api_error(StatusCode::NOT_FOUND, missing_message),
         other => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Tigris object storage error: {other}"),
@@ -428,7 +428,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = env::var("NELROOT_HUB_STORAGE_BACKEND").unwrap_or_else(|_| "tigris".into());
     let store: Arc<dyn ObjectStore> = match backend.as_str() {
         "tigris" => {
-            let endpoint = env::var("NELROOT_HUB_TIGRIS_ENDPOINT").unwrap_or_else(|_| "https://t3.storage.dev".into());
+            let endpoint = env::var("NELROOT_HUB_TIGRIS_ENDPOINT")
+                .unwrap_or_else(|_| "https://t3.storage.dev".into());
             let parsed_endpoint = reqwest::Url::parse(&endpoint)?;
             if !matches!(parsed_endpoint.scheme(), "https" | "http")
                 || parsed_endpoint.host_str().is_none()
@@ -447,7 +448,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(
                 AmazonS3Builder::new()
                     .with_bucket_name(required_env("NELROOT_HUB_TIGRIS_BUCKET")?)
-                    .with_region(env::var("NELROOT_HUB_TIGRIS_REGION").unwrap_or_else(|_| "auto".into()))
+                    .with_region(
+                        env::var("NELROOT_HUB_TIGRIS_REGION").unwrap_or_else(|_| "auto".into()),
+                    )
                     .with_endpoint(endpoint)
                     .with_access_key_id(required_env("NELROOT_HUB_TIGRIS_ACCESS_KEY_ID")?)
                     .with_secret_access_key(required_env("NELROOT_HUB_TIGRIS_SECRET_ACCESS_KEY")?)
@@ -496,7 +499,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Validate the persisted catalog before accepting traffic.
     load_catalog_file(&state).await.map_err(|error| {
-        format!("could not load NELRoot Hub catalog from object storage: {}", error.1)
+        format!(
+            "could not load NELRoot Hub catalog from object storage: {}",
+            error.1
+        )
     })?;
 
     let app = Router::new()
