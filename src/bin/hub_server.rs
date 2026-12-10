@@ -429,35 +429,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("NELROOT_HUB_PUBLIC_URL must be an HTTPS URL without credentials".into());
     }
 
-    let endpoint = required_env("NELROOT_HUB_S3_ENDPOINT")?;
-    let parsed_endpoint = reqwest::Url::parse(&endpoint)?;
-    if !matches!(parsed_endpoint.scheme(), "https" | "http")
-        || parsed_endpoint.host_str().is_none()
-        || !parsed_endpoint.username().is_empty()
-        || parsed_endpoint.password().is_some()
-        || parsed_endpoint.query().is_some()
-        || parsed_endpoint.fragment().is_some()
-    {
-        return Err("NELROOT_HUB_S3_ENDPOINT must be an HTTP(S) endpoint URL without credentials, query or fragment".into());
-    }
-    if parsed_endpoint.scheme() == "http"
-        && env::var("NELROOT_HUB_S3_ALLOW_HTTP").as_deref() != Ok("true")
-    {
-        return Err("HTTP Garage endpoints require NELROOT_HUB_S3_ALLOW_HTTP=true; use HTTPS in production".into());
-    }
-
     let backend = env::var("NELROOT_HUB_STORAGE_BACKEND").unwrap_or_else(|_| "garage".into());
     let store: Arc<dyn ObjectStore> = match backend.as_str() {
-        "garage" => Arc::new(
-            AmazonS3Builder::new()
-                .with_bucket_name(required_env("NELROOT_HUB_S3_BUCKET")?)
-                .with_region(env::var("NELROOT_HUB_S3_REGION").unwrap_or_else(|_| "garage".into()))
-                .with_endpoint(endpoint)
-                .with_access_key_id(required_env("NELROOT_HUB_S3_ACCESS_KEY_ID")?)
-                .with_secret_access_key(required_env("NELROOT_HUB_S3_SECRET_ACCESS_KEY")?)
-                .with_allow_http(parsed_endpoint.scheme() == "http")
-                .build()?,
-        ),
+        "garage" => {
+            let endpoint = required_env("NELROOT_HUB_S3_ENDPOINT")?;
+            let parsed_endpoint = reqwest::Url::parse(&endpoint)?;
+            if !matches!(parsed_endpoint.scheme(), "https" | "http")
+                || parsed_endpoint.host_str().is_none()
+                || !parsed_endpoint.username().is_empty()
+                || parsed_endpoint.password().is_some()
+                || parsed_endpoint.query().is_some()
+                || parsed_endpoint.fragment().is_some()
+            {
+                return Err("NELROOT_HUB_S3_ENDPOINT must be an HTTP(S) endpoint URL without credentials, query or fragment".into());
+            }
+            if parsed_endpoint.scheme() == "http"
+                && env::var("NELROOT_HUB_S3_ALLOW_HTTP").as_deref() != Ok("true")
+            {
+                return Err("HTTP Garage endpoints require NELROOT_HUB_S3_ALLOW_HTTP=true; use HTTPS in production".into());
+            }
+            Arc::new(
+                AmazonS3Builder::new()
+                    .with_bucket_name(required_env("NELROOT_HUB_S3_BUCKET")?)
+                    .with_region(env::var("NELROOT_HUB_S3_REGION").unwrap_or_else(|_| "garage".into()))
+                    .with_endpoint(endpoint)
+                    .with_access_key_id(required_env("NELROOT_HUB_S3_ACCESS_KEY_ID")?)
+                    .with_secret_access_key(required_env("NELROOT_HUB_S3_SECRET_ACCESS_KEY")?)
+                    .with_allow_http(parsed_endpoint.scheme() == "http")
+                    .build()?,
+            )
+        }
         "local" => {
             let local_dir = required_env("NELROOT_HUB_LOCAL_DIR")?;
             Arc::new(LocalFileSystem::new_with_prefix(local_dir)?)
