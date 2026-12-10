@@ -24,6 +24,19 @@ NELRoot now has an initial **server-environment metadata manager**. It can creat
 
 ## Install
 
+### Cargo (crates.io)
+
+Install the native Rust CLI directly from the official Rust package registry:
+
+```bash
+cargo install nelroot --locked --bin nelroot
+nelroot --help
+```
+
+The `--bin nelroot` option selects the user-facing CLI and avoids installing the separate `nelroot-hub` server binary. Cargo compiles NELRoot for the current host; available runtime features still depend on the operating system, kernel and architecture. A successful crates.io installation does not by itself certify Android/Termux runtime compatibility.
+
+The crate also exposes the `nelroot` Rust library for integrations. See the generated API documentation at [docs.rs/nelroot](https://docs.rs/nelroot).
+
 ### npm (Node.js)
 
 Install the official NELRoot CLI globally:
