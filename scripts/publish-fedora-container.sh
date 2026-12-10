@@ -68,10 +68,17 @@ OCI_TAG="${OCI_TAGS[0]:-}"
   exit 1
 }
 echo "Unpacking Fedora OCI tag: $OCI_TAG"
-# Unpack the OCI layer as root so ownership and image metadata are handled consistently.
-nelroot_privileged umoci unpack --image "$WORK/oci:$OCI_TAG" "$WORK/unpacked"
-[[ -d "$WORK/unpacked/rootfs" ]] || { echo "umoci did not produce an OCI rootfs" >&2; exit 1; }
-nelroot_pack_rootfs "$WORK/unpacked/rootfs" "$WORK/rootfs.tar.gz"
+# Extract the image layers directly into a rootfs directory. Fedora's archive
+# only needs the filesystem; creating a full OCI runtime bundle is unnecessary.
+# "umoci raw unpack" writes to the exact destination supplied here.
+ROOTFS_DIR="$WORK/unpacked-rootfs"
+nelroot_privileged umoci raw unpack --image "$WORK/oci:$OCI_TAG" "$ROOTFS_DIR"
+[[ -d "$ROOTFS_DIR" ]] || {
+  echo "umoci raw unpack did not create the rootfs at: $ROOTFS_DIR" >&2
+  printf "OCI layout tags: %s\n" "${OCI_TAGS[*]}" >&2
+  exit 1
+}
+nelroot_pack_rootfs "$ROOTFS_DIR" "$WORK/rootfs.tar.gz"
 ROOT_HASH="$(sha256sum "$WORK/rootfs.tar.gz" | awk '{print $1}')"
 export HUB_ARCHIVE_PATH="$WORK/rootfs.tar.gz" HUB_ARCHIVE_SHA256="$ROOT_HASH" HUB_ARCHIVE_URL="$URL" HUB_MANIFEST_PATH="$WORK/manifest.json"
 export HUB_VERSION="$VERSION" HUB_COMPOSE="$COMPOSE" HUB_NARCH="$NARCH"
