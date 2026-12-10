@@ -44,7 +44,7 @@ jobs:
       - name: Install distro archive tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes xz-utils umoci
+          sudo apt-get install --yes xz-utils umoci util-linux
 
       - name: Build NELRoot CLI
         run: |
@@ -84,13 +84,41 @@ jobs:
           nelroot image hub-pull atdev/void-${VOID_RELEASE_DATE}-glibc --hub "$NELROOT_HUB_URL" --architecture x86_64 --name void-smoke
           nelroot image hub-pull atdev/fedora-${FEDORA_VERSION} --hub "$NELROOT_HUB_URL" --architecture x86_64 --name fedora-smoke
 
+      # Probe the exact user -> mount -> PID namespace sequence before starting
+      # the guest. Hosted runners may block mount namespaces through seccomp/LSM.
+      - name: Probe rootless user, mount and PID namespaces
+        id: namespace_probe
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          unshare --user --map-root-user --mount --pid --fork sh -ceu '
+            mount --make-rprivate /
+            test "$$" -gt 0
+            printf "Rootless namespace prerequisites: OK\\n"
+          '
+
+      - name: Report unavailable rootless namespace support
+        if: steps.namespace_probe.outcome != 'success'
+        run: |
+          {
+            echo "## Rootless runtime smoke tests skipped"
+            echo
+            echo "The hosted runner denied creation of the user/mount/PID namespace sequence."
+            echo "The image publish, catalog verification and download steps completed, but guest execution was not tested."
+            echo "Run the rootless smoke tests on a Linux host/runner that permits unprivileged user, mount and PID namespaces."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::Hosted runner does not permit the required rootless namespaces; runtime smoke tests were skipped."
+
       - name: Test Void rootless environment
+        if: steps.namespace_probe.outcome == 'success'
         env:
           NELROOT_ALLOW_SHARED_NETWORK: "1"
         run: |
           nelroot run-rootless void-smoke -- /bin/sh -c 'test -r /etc/os-release && grep -qi "^ID=void$" /etc/os-release && uname -m && printf "Void rootless environment: OK\\n"'
 
       - name: Test Fedora rootless environment
+        if: steps.namespace_probe.outcome == 'success'
         env:
           NELROOT_ALLOW_SHARED_NETWORK: "1"
         run: |
