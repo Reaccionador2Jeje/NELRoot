@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Copy every published image from an existing NELRoot Hub into a new
-# Garage-backed Hub. Run this against a staging target before switching DNS.
+# Tigris-backed Hub. Run this against a staging target before switching DNS.
 set -Eeuo pipefail
 
 SOURCE_HUB="${NELROOT_HUB_SOURCE_URL:-https://nelroot-image-hub-production.up.railway.app}"
 TARGET_HUB="${NELROOT_HUB_TARGET_URL:-}"
 : "${NELROOT_HUB_PUBLISH_TOKEN:?Set NELROOT_HUB_PUBLISH_TOKEN for the target Hub}"
 if [[ -z "$TARGET_HUB" ]]; then
-  echo "Set NELROOT_HUB_TARGET_URL to the new Garage-backed Hub URL." >&2
+  echo "Set NELROOT_HUB_TARGET_URL to the new Tigris-backed Hub URL." >&2
   exit 2
 fi
 for cmd in curl python3 sha256sum stat nelroot; do
@@ -22,7 +22,7 @@ done
   exit 2
 }
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nelroot-garage-migration.XXXXXX")"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nelroot-tigris-migration.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 curl --fail --silent --show-error --retry 3 --proto '=https' --proto-redir '=https' \
   "$SOURCE_HUB/v1/catalog" -o "$WORK_DIR/catalog.json"
