@@ -211,6 +211,136 @@ pub fn download_archive(
     Ok(actual)
 }
 
+/// Resolve a tar symlink target as a path inside the extracted Linux root.
+fn rootfs_symlink_target(link_path: &Path, target: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    use std::path::Component;
+
+    let mut resolved = if target.is_absolute() {
+        Vec::new()
+    } else {
+        link_path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(part) => Some(part.to_os_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for component in target.components() {
+        match component {
+            Component::RootDir => {
+                if !target.is_absolute() {
+                    return Err("invalid rootfs symlink target".into());
+                }
+            }
+            Component::CurDir => {}
+            Component::Normal(part) => resolved.push(part.to_os_string()),
+            Component::ParentDir => {
+                if resolved.pop().is_none() {
+                    return Err(format!(
+                        "symlink target escapes the root filesystem: {}",
+                        target.display()
+                    ).into());
+                }
+            }
+            Component::Prefix(_) => return Err("platform-prefixed symlink target is not valid in a Linux rootfs".into()),
+        }
+    }
+
+    let parent = link_path.parent().unwrap_or_else(|| Path::new(""));
+    let parent_parts = parent
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_os_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    let common = parent_parts
+        .iter()
+        .zip(resolved.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+
+    let mut relative = PathBuf::new();
+    for _ in common..parent_parts.len() {
+        relative.push("..");
+    }
+    for part in &resolved[common..] {
+        relative.push(part);
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(".");
+    }
+    Ok(relative)
+}
+
+/// Extract an image archive while translating Linux absolute symlinks into
+/// equivalent relative links confined to the image root. Symlinks are deferred
+/// until regular entries have been extracted, preventing archive links from
+/// redirecting writes outside the staging directory.
+fn unpack_rootfs_archive(
+    archive_path: &Path,
+    staging: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::path::Component;
+
+    let input = File::open(archive_path)?;
+    let decoder = flate2::read::GzDecoder::new(input);
+    let mut archive = tar::Archive::new(decoder);
+    let mut symlinks = Vec::<(PathBuf, PathBuf)>::new();
+
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let entry_path = entry.path()?.into_owned();
+
+        if entry_path.components().any(|component| {
+            matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+        }) {
+            return Err(format!("archive contains an unsafe path: {}", entry_path.display()).into());
+        }
+
+        if entry.header().entry_type().is_symlink() {
+            let target = entry
+                .link_name()?
+                .ok_or_else(|| format!("symlink has no target: {}", entry_path.display()))?
+                .into_owned();
+            let safe_target = rootfs_symlink_target(&entry_path, &target)?;
+            symlinks.push((entry_path, safe_target));
+            continue;
+        }
+
+        if !entry.unpack_in(staging)? {
+            return Err(format!("archive contains an unsafe entry: {}", entry_path.display()).into());
+        }
+    }
+
+    #[cfg(unix)]
+    for (link_path, target) in symlinks {
+        let destination = staging.join(&link_path);
+        let parent = destination
+            .parent()
+            .ok_or("symlink path has no parent directory")?;
+        if !parent.is_dir() {
+            return Err(format!("symlink parent directory is missing: {}", parent.display()).into());
+        }
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(format!("symlink path already exists in archive: {}", destination.display()).into());
+        }
+        std::os::unix::fs::symlink(&target, &destination)?;
+    }
+
+    #[cfg(not(unix))]
+    if !symlinks.is_empty() {
+        return Err("Linux rootfs symlink extraction requires a Unix host".into());
+    }
+
+    Ok(())
+}
+
 /// Extract a gzip-compressed tar archive into NELRoot's managed image store.
 /// The archive is rejected if it attempts to write outside the staging directory.
 pub fn import_archive(
@@ -247,15 +377,7 @@ pub fn import_archive(
     fs::create_dir(&staging)?;
 
     let result = (|| -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let input = File::open(archive_path)?;
-        let decoder = flate2::read::GzDecoder::new(input);
-        let mut archive = tar::Archive::new(decoder);
-        for entry in archive.entries()? {
-            let mut entry = entry?;
-            if !entry.unpack_in(&staging)? {
-                return Err("archive contains unsafe paths; extraction was refused".into());
-            }
-        }
+        unpack_rootfs_archive(archive_path, &staging)?;
 
         let root = if looks_like_rootfs(&staging) {
             staging.clone()
@@ -370,15 +492,7 @@ pub fn update_image_from_archive(
 
     let mut backup_created = false;
     let result = (|| -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let input = File::open(archive_path)?;
-        let decoder = flate2::read::GzDecoder::new(input);
-        let mut archive = tar::Archive::new(decoder);
-        for entry in archive.entries()? {
-            let mut entry = entry?;
-            if !entry.unpack_in(&staging)? {
-                return Err("archive contains unsafe paths; extraction was refused".into());
-            }
-        }
+        unpack_rootfs_archive(archive_path, &staging)?;
 
         let root = if looks_like_rootfs(&staging) {
             staging.clone()
