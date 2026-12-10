@@ -285,6 +285,29 @@ Operational notes:
 - TLS, DNS, rate limiting, monitoring and secret rotation remain deployment
   responsibilities.
 
+### Migrating the existing live catalog
+
+Do not point the production Hub at a new empty Garage bucket and immediately
+switch traffic: existing manifests and rootfs archives must be copied first.
+Deploy the Garage-backed Hub to a separate staging URL, configure its bucket and
+credentials, and verify `/healthz` and `/v1/catalog`.
+
+Then run the migration from a Linux machine with a current NELRoot CLI:
+
+    export NELROOT_HUB_SOURCE_URL=https://nelroot-image-hub-production.up.railway.app
+    export NELROOT_HUB_TARGET_URL=https://nelroot-hub-staging.example.org
+    export NELROOT_HUB_PUBLISH_TOKEN='target-hub-publishing-token'
+    bash scripts/migrate-hub-to-garage.sh
+    unset NELROOT_HUB_PUBLISH_TOKEN
+
+The script reads the source catalog, fetches every manifest and rootfs archive,
+checks each archive's SHA-256 and exact size, and republishes it through the
+target Hub so the artifact and metadata land in Garage. It skips image and
+architecture pairs already present in the target catalog, so a partially
+completed migration can be resumed. It never deletes or modifies the source
+Hub. Keep the old service available until the new catalog and sample pulls have
+been verified; only then switch the production service or domain.
+
 ## Publishing Alpine Linux Mini Root Filesystem
 
 The repository includes `scripts/publish-alpine-minirootfs.sh` for publishing
