@@ -26,6 +26,8 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nelroot-garage-migration.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 curl --fail --silent --show-error --retry 3 --proto '=https' --proto-redir '=https' \
   "$SOURCE_HUB/v1/catalog" -o "$WORK_DIR/catalog.json"
+curl --fail --silent --show-error --retry 3 --proto '=https' --proto-redir '=https' \
+  "$TARGET_HUB/v1/catalog" -o "$WORK_DIR/target-catalog.json"
 
 python3 - "$WORK_DIR/catalog.json" > "$WORK_DIR/entries.tsv" <<'PY'
 import json
@@ -54,6 +56,18 @@ PUBLISHED=0
 while IFS=$'\t' read -r IMAGE_ID ARCH MANIFEST_URL; do
   [[ -n "$IMAGE_ID" ]] || continue
   echo "==> $IMAGE_ID ($ARCH)"
+  if python3 - "$WORK_DIR/target-catalog.json" "$IMAGE_ID" "$ARCH" <<'PY'
+import json
+import sys
+catalog = json.load(open(sys.argv[1], encoding="utf-8"))
+exists = any(item.get("id") == sys.argv[2] and item.get("architecture") == sys.argv[3]
+             for item in catalog.get("images", []))
+raise SystemExit(0 if exists else 1)
+PY
+  then
+    echo "    already present in target catalog; skipping"
+    continue
+  fi
   INDEX="$PUBLISHED"
   MANIFEST="$WORK_DIR/manifest-$INDEX.json"
   ARCHIVE="$WORK_DIR/rootfs-$INDEX.tar.gz"
@@ -99,6 +113,8 @@ PY
 
   NELROOT_HUB_PUBLISH_TOKEN="$NELROOT_HUB_PUBLISH_TOKEN" \
     nelroot image hub-publish "$MANIFEST" "$ARCHIVE" --hub "$TARGET_HUB"
+  curl --fail --silent --show-error --retry 3 --proto '=https' --proto-redir '=https' \
+    "$TARGET_HUB/v1/catalog" -o "$WORK_DIR/target-catalog.json"
   PUBLISHED=$((PUBLISHED + 1))
 done < "$WORK_DIR/entries.tsv"
 
