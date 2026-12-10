@@ -18,10 +18,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     env,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -29,7 +26,6 @@ use tokio::{net::TcpListener, sync::Mutex};
 
 const MAX_ARTIFACT_BYTES: usize = 512 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 struct AppState {
