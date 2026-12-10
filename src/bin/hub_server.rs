@@ -491,7 +491,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let state = AppState {
-        store: Arc::new(store),
+        store,
         public_url,
         publish_token: Arc::new(publish_token),
         catalog_lock: Arc::new(Mutex::new(())),
