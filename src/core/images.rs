@@ -324,6 +324,22 @@ fn unpack_rootfs_archive(
         let parent = destination
             .parent()
             .ok_or("symlink path has no parent directory")?;
+        let relative_parent = link_path.parent().unwrap_or_else(|| Path::new(""));
+        let mut checked_parent = staging.to_path_buf();
+        for component in relative_parent.components() {
+            if let Component::Normal(part) = component {
+                checked_parent.push(part);
+                let metadata = fs::symlink_metadata(&checked_parent).map_err(|_| {
+                    format!("symlink parent directory is missing: {}", checked_parent.display())
+                })?;
+                if !metadata.file_type().is_dir() {
+                    return Err(format!(
+                        "refusing to create a symlink beneath a non-directory or symlink: {}",
+                        checked_parent.display()
+                    ).into());
+                }
+            }
+        }
         if !parent.is_dir() {
             return Err(format!("symlink parent directory is missing: {}", parent.display()).into());
         }
