@@ -58,7 +58,7 @@ jobs:
           bash -n scripts/publish-void-rootfs.sh
           bash -n scripts/publish-fedora-container.sh
           bash -n scripts/publish-all-images.sh
-          scripts/publish-all-images.sh --list
+          bash scripts/publish-all-images.sh --list
 
       - name: Check publishing credentials
         shell: bash
