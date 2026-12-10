@@ -1589,10 +1589,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui::banner("Rootless Linux runtime");
             ui::key("Image", &image);
             ui::key("Executable", program);
-            ui::key("Virtual memory limit", &format!("{memory} bytes/process"));
-            ui::key("CPU time limit", &format!("{cpu_time} seconds/process"));
-            ui::key("Open files limit", &max_files.to_string());
-            ui::key("File size limit", &format!("{max_file_size} bytes"));
+            ui::key("Virtual memory limit", format!("{memory} bytes/process"));
+            ui::key("CPU time limit", format!("{cpu_time} seconds/process"));
+            ui::key("Open files limit", max_files.to_string());
+            ui::key("File size limit", format!("{max_file_size} bytes"));
             ui::good("Resource limits configured; rootfs is read-only except temporary mounts.");
             ui::warn("Private /dev is minimal; standard device nodes are not provided yet.");
 
