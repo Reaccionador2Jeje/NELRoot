@@ -9,6 +9,7 @@ on:
       - "scripts/lib/github-release-artifacts.sh"
       - "scripts/publish-*.sh"
       - "scripts/smoke-test-hub.sh"
+      - "scripts/migrate-hub-to-garage.sh"
       - ".github/workflows/hub-artifact-backend.yml"
   pull_request:
     branches: [main]
@@ -39,5 +40,6 @@ jobs:
           bash -n scripts/publish-archlinux-bootstrap.sh
           bash -n scripts/publish-void-rootfs.sh
           bash -n scripts/publish-fedora-container.sh
+          bash -n scripts/migrate-hub-to-garage.sh
       - name: Run Hub object-store integration smoke test
         run: bash scripts/smoke-test-hub.sh target/debug/nelroot-hub
