@@ -919,6 +919,18 @@ pub fn spawn_rootless_image_with_env(
             .ok_or("registered image has no root filesystem path")?,
     ))?;
 
+    // Some hosted CI/container environments deny CLONE_NEWNET even when
+    // user, mount and PID namespaces are available. Keep strict isolation as
+    // the default; allow an explicit opt-in for smoke tests that do not need
+    // networking. In that mode the guest shares the host network namespace.
+    let allow_shared_network = std::env::var("NELROOT_ALLOW_SHARED_NETWORK")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+    if allow_shared_network {
+        eprintln!(
+            "NELRoot: shared-network fallback is enabled; guest networking may not be isolated"
+        );
+    }
+
     std::fs::create_dir_all(crate::core::config::runtime_dir())?;
     let runtime_root = crate::core::config::runtime_dir().canonicalize()?;
     let unique = format!(
@@ -1056,9 +1068,14 @@ pub fn spawn_rootless_image_with_env(
             }
             libc::close(release_pipe[0]);
 
-            // Aislar la red del invitado en su propio namespace.
+            // Prefer a private network namespace. Only fall back to the
+            // host network when the caller explicitly opted in and the host
+            // denied namespace creation with EPERM.
             if libc::unshare(libc::CLONE_NEWNET) != 0 {
-                rootless_child_fail(error_pipe[1], 13);
+                let errno = *libc::__errno_location();
+                if !(allow_shared_network && errno == libc::EPERM) {
+                    rootless_child_fail(error_pipe[1], 13);
+                }
             }
 
             if libc::unshare(libc::CLONE_NEWNS) != 0 {
