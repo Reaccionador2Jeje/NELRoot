@@ -313,8 +313,29 @@ fn unpack_rootfs_archive(
             continue;
         }
 
-        if !entry.unpack_in(staging)? {
-            return Err(format!("archive contains an unsafe entry: {}", entry_path.display()).into());
+        let entry_type = entry.header().entry_type();
+        let unpacked = entry.unpack_in(staging).map_err(|error| {
+            let link_target = entry
+                .link_name()
+                .ok()
+                .flatten()
+                .map(|target| target.display().to_string())
+                .unwrap_or_else(|| "<none>".to_owned());
+            format!(
+                "failed to unpack archive entry '{}' (type {:?}, link target {}): {}",
+                entry_path.display(),
+                entry_type,
+                link_target,
+                error
+            )
+        })?;
+        if !unpacked {
+            return Err(format!(
+                "archive rejected entry '{}' (type {:?}); path or link target is unsafe",
+                entry_path.display(),
+                entry_type
+            )
+            .into());
         }
     }
 
