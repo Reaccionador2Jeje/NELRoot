@@ -1,4 +1,4 @@
-name: NELRoot Hub Garage object storage
+name: NELRoot Hub Tigris object storage
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
       - "scripts/lib/github-release-artifacts.sh"
       - "scripts/publish-*.sh"
       - "scripts/smoke-test-hub.sh"
-      - "scripts/migrate-hub-to-garage.sh"
+      - "scripts/migrate-hub-to-tigris.sh"
       - ".github/workflows/hub-artifact-backend.yml"
   pull_request:
     branches: [main]
@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build Garage-backed Hub
+      - name: Build Tigris-backed Hub
         run: cargo build --bin nelroot-hub
       - name: Validate publisher shell scripts
         run: |
@@ -40,6 +40,6 @@ jobs:
           bash -n scripts/publish-archlinux-bootstrap.sh
           bash -n scripts/publish-void-rootfs.sh
           bash -n scripts/publish-fedora-container.sh
-          bash -n scripts/migrate-hub-to-garage.sh
+          bash -n scripts/migrate-hub-to-tigris.sh
       - name: Run Hub object-store integration smoke test
         run: bash scripts/smoke-test-hub.sh target/debug/nelroot-hub
