@@ -1,19 +1,23 @@
-name: NELRoot Hub artifact backend
+name: NELRoot Hub Garage object storage
 
 on:
   push:
     branches: [main]
     paths:
+      - "Cargo.toml"
       - "src/bin/hub_server.rs"
       - "scripts/lib/github-release-artifacts.sh"
       - "scripts/publish-*.sh"
+      - "scripts/smoke-test-hub.sh"
       - ".github/workflows/hub-artifact-backend.yml"
   pull_request:
     branches: [main]
     paths:
+      - "Cargo.toml"
       - "src/bin/hub_server.rs"
       - "scripts/lib/github-release-artifacts.sh"
       - "scripts/publish-*.sh"
+      - "scripts/smoke-test-hub.sh"
       - ".github/workflows/hub-artifact-backend.yml"
 
 permissions:
@@ -25,8 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Check Hub server compilation
-        run: cargo check --locked --bin nelroot-hub
+      - name: Build Garage-backed Hub
+        run: cargo build --bin nelroot-hub
       - name: Validate publisher shell scripts
         run: |
           bash -n scripts/lib/github-release-artifacts.sh
@@ -35,3 +39,5 @@ jobs:
           bash -n scripts/publish-archlinux-bootstrap.sh
           bash -n scripts/publish-void-rootfs.sh
           bash -n scripts/publish-fedora-container.sh
+      - name: Run Hub object-store integration smoke test
+        run: bash scripts/smoke-test-hub.sh target/debug/nelroot-hub
