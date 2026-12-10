@@ -57,6 +57,7 @@ URL="$BASE/$NAME"
 curl -fL --retry 3 "$URL" -o "$WORK/$NAME"
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
 # Fedora distributes an OCI image archive, not a plain rootfs tarball.
+mkdir -p "$WORK/oci"
 nelroot_extract_rootfs "$WORK/$NAME" "$WORK/oci" xz
 # Unpack the OCI layer as root so ownership and image metadata are handled consistently.
 nelroot_privileged umoci unpack --image "$WORK/oci:latest" "$WORK/unpacked"
