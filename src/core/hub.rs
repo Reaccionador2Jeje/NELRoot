@@ -553,10 +553,7 @@ pub fn publish_image(
             .text()
             .unwrap_or_else(|error| format!("could not read Hub error response: {error}"));
         let detail: String = detail.chars().take(1200).collect();
-        return Err(format!(
-            "Hub artifact upload failed with HTTP {status}: {detail}"
-        )
-        .into());
+        return Err(format!("Hub artifact upload failed with HTTP {status}: {detail}").into());
     }
 
     let manifest_url = base.join("/v1/manifests")?;
