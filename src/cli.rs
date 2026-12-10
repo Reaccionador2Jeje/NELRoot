@@ -1,13 +1,15 @@
 use clap::{Parser, Subcommand};
 
 use crate::ui;
-#[cfg(target_os = "linux")]
-use nelroot::core::{service_daemon, service_manifest::ServiceManifest};
-use nelroot::core::{config, elf, host, hub, hub_signing, images, logging, registry, runtime, server};
+use nelroot::core::{
+    config, elf, host, hub, hub_signing, images, logging, registry, runtime, server,
+};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use nelroot::core::{cpu, stack};
 #[cfg(target_os = "linux")]
 use nelroot::core::{memory, relocation};
+#[cfg(target_os = "linux")]
+use nelroot::core::{service_daemon, service_manifest::ServiceManifest};
 fn parse_size(value: &str) -> Result<u64, String> {
     let value = value.trim().to_ascii_uppercase();
 
@@ -195,19 +197,37 @@ enum ServiceCommands {
     /// Run the local service daemon in the foreground.
     Daemon,
     /// Register a TOML service manifest for an existing server environment.
-    Register { environment: String, manifest: std::path::PathBuf },
+    Register {
+        environment: String,
+        manifest: std::path::PathBuf,
+    },
     /// Start a registered guest service.
-    Start { environment: String, service: String },
+    Start {
+        environment: String,
+        service: String,
+    },
     /// Stop and reap a registered guest service.
-    Stop { environment: String, service: String },
+    Stop {
+        environment: String,
+        service: String,
+    },
     /// Restart a failed service when its manifest policy allows it.
-    Restart { environment: String, service: String },
+    Restart {
+        environment: String,
+        service: String,
+    },
     /// Show one service's current state.
-    Status { environment: String, service: String },
+    Status {
+        environment: String,
+        service: String,
+    },
     /// List services registered for an environment.
     List { environment: String },
     /// Show buffered service log entries.
-    Logs { environment: String, service: String },
+    Logs {
+        environment: String,
+        service: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1044,7 +1064,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ui::key("Architecture", &environment.architecture);
                 ui::key("Root filesystem", environment.rootfs.display());
                 ui::key("State", &environment.state);
-                ui::warn("This creates metadata only; no guest process or network service has been started.");
+                ui::warn(
+                    "This creates metadata only; no guest process or network service has been started.",
+                );
             }
             ServerCommands::List => {
                 let environments = server::list()?;
@@ -1057,7 +1079,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     for environment in environments {
                         ui::key(
                             &environment.name,
-                            format!("{} · {} · {}", environment.image, environment.architecture, environment.state),
+                            format!(
+                                "{} · {} · {}",
+                                environment.image, environment.architecture, environment.state
+                            ),
                         );
                     }
                 }
@@ -1072,7 +1097,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ui::key("Root filesystem", environment.rootfs.display());
                 ui::key("Created (Unix)", environment.created_at_unix);
                 ui::key("State", &environment.state);
-                ui::warn("The environment is registered only; runtime start/stop is not implemented yet.");
+                ui::warn(
+                    "The environment is registered only; runtime start/stop is not implemented yet.",
+                );
             }
             ServerCommands::Remove { name } => {
                 if server::remove(&name)? {
@@ -1088,11 +1115,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ServiceCommands::Daemon => {
                 ui::banner("NELRoot Service Daemon");
                 ui::key("Control socket", service_daemon::socket_path().display());
-                ui::good("Local Unix socket only; socket permissions are restricted to the current user.");
-                ui::warn("Keep this process running. Guest services are stopped if the daemon exits.");
+                ui::good(
+                    "Local Unix socket only; socket permissions are restricted to the current user.",
+                );
+                ui::warn(
+                    "Keep this process running. Guest services are stopped if the daemon exits.",
+                );
                 service_daemon::run_foreground()?;
             }
-            ServiceCommands::Register { environment, manifest } => {
+            ServiceCommands::Register {
+                environment,
+                manifest,
+            } => {
                 let contents = std::fs::read_to_string(&manifest)?;
                 let manifest = ServiceManifest::parse_toml(&contents)?;
                 let response = service_daemon::request(&service_daemon::DaemonRequest::Register {
@@ -1102,28 +1136,59 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ui::good(&format!("Manifest registered for '{environment}'."));
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
-            ServiceCommands::Start { environment, service } => {
-                let response = service_daemon::request(&service_daemon::DaemonRequest::Start { environment, service })?;
+            ServiceCommands::Start {
+                environment,
+                service,
+            } => {
+                let response = service_daemon::request(&service_daemon::DaemonRequest::Start {
+                    environment,
+                    service,
+                })?;
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
-            ServiceCommands::Stop { environment, service } => {
-                let response = service_daemon::request(&service_daemon::DaemonRequest::Stop { environment, service })?;
+            ServiceCommands::Stop {
+                environment,
+                service,
+            } => {
+                let response = service_daemon::request(&service_daemon::DaemonRequest::Stop {
+                    environment,
+                    service,
+                })?;
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
-            ServiceCommands::Restart { environment, service } => {
-                let response = service_daemon::request(&service_daemon::DaemonRequest::Restart { environment, service })?;
+            ServiceCommands::Restart {
+                environment,
+                service,
+            } => {
+                let response = service_daemon::request(&service_daemon::DaemonRequest::Restart {
+                    environment,
+                    service,
+                })?;
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
-            ServiceCommands::Status { environment, service } => {
-                let response = service_daemon::request(&service_daemon::DaemonRequest::Status { environment, service })?;
+            ServiceCommands::Status {
+                environment,
+                service,
+            } => {
+                let response = service_daemon::request(&service_daemon::DaemonRequest::Status {
+                    environment,
+                    service,
+                })?;
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
             ServiceCommands::List { environment } => {
-                let response = service_daemon::request(&service_daemon::DaemonRequest::List { environment })?;
+                let response =
+                    service_daemon::request(&service_daemon::DaemonRequest::List { environment })?;
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
-            ServiceCommands::Logs { environment, service } => {
-                let response = service_daemon::request(&service_daemon::DaemonRequest::Logs { environment, service })?;
+            ServiceCommands::Logs {
+                environment,
+                service,
+            } => {
+                let response = service_daemon::request(&service_daemon::DaemonRequest::Logs {
+                    environment,
+                    service,
+                })?;
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }
         },
@@ -1410,7 +1475,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui::state("Host detection", true, "platform information");
                     ui::state("Configuration", true, "user settings");
                     ui::state("Image catalog", true, "local metadata");
-                    ui::state("Server environment registry", true, "persistent definitions; guest launch not implemented");
+                    ui::state(
+                        "Server environment registry",
+                        true,
+                        "persistent definitions; guest launch not implemented",
+                    );
                     ui::state(
                         "Registry client",
                         true,
