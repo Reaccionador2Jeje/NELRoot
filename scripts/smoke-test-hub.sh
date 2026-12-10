@@ -23,7 +23,8 @@ cleanup() {
 trap cleanup EXIT
 
 export NELROOT_HUB_BIND="127.0.0.1:$PORT"
-export NELROOT_HUB_DATA_DIR="$WORK_DIR/data"
+export NELROOT_HUB_STORAGE_BACKEND="local"
+export NELROOT_HUB_LOCAL_DIR="$WORK_DIR/data"
 export NELROOT_HUB_PUBLIC_URL="https://hub.test.invalid"
 export NELROOT_HUB_PUBLISH_TOKEN="$TOKEN"
 
