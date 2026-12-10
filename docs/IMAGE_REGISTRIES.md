@@ -89,14 +89,11 @@ command-line argument:
     unset NELROOT_HUB_PUBLISH_TOKEN
 
 Before uploading, the client validates the manifest, verifies the archive's
-exact size and SHA-256, and enforces the 512 MiB artifact limit. The default CLI publisher stores the archive by digest on the Hub server and
-publishes an immutable manifest/catalog entry. The official distribution
-publisher workflows use a lower-disk mode: they upload the verified archive as
-an asset in this repository's GitHub Releases, then send only the manifest to
-the Hub. The Hub accepts external URLs only under
-`https://github.com/Reaccionador2Jeje/NELRoot/releases/download/`; it stores
-the manifest and catalog metadata without retaining a second copy of the
-rootfs archive. NELRoot still verifies the downloaded archive's exact size and
+exact size and SHA-256, and enforces the 512 MiB artifact limit. The CLI publisher sends the verified archive to the Hub, which stores it as
+an immutable object in Garage. The same path is used by all official distro
+publisher scripts; they no longer create a second copy in GitHub Releases.
+The Hub stores the catalog and content-addressed manifests in the same Garage
+bucket. NELRoot still verifies the downloaded archive's exact size and
 SHA-256 before import.
 
 GitHub Release assets are not unlimited storage or a guaranteed permanent
@@ -194,34 +191,52 @@ multiple rootfs variants and delta updates. They must remain explicit and
 versioned; clients must reject unknown schema versions rather than guessing.
 
 
-## First-party Hub HTTP server (initial implementation)
+## First-party Hub HTTP server (Garage-backed)
 
-The repository now includes a separate `nelroot-hub` server binary. It provides
-a first-party HTTP API for catalog reads, content-addressed manifest reads,
-artifact downloads, authenticated artifact uploads and authenticated manifest
-publication.
+The repository includes a separate `nelroot-hub` server binary. In production,
+the Hub uses Garage through its S3-compatible API. Catalogs, manifests and
+rootfs artifacts are stored as objects in one dedicated bucket; the Hub remains
+the authenticated publishing API and public read API.
 
 Build and start it on a Linux server:
 
     cargo build --release --bin nelroot-hub
 
-Configure the service using environment variables:
+Required environment variables:
 
-- `NELROOT_HUB_BIND`: listen address; defaults to `127.0.0.1:8787`.
-- `NELROOT_HUB_DATA_DIR`: persistent storage directory; defaults to
-  `./nelroot-hub-data`.
+- `NELROOT_HUB_BIND`: listen address; defaults to `0.0.0.0:8787`.
 - `NELROOT_HUB_PUBLIC_URL`: externally reachable HTTPS base URL, without a
   trailing slash.
 - `NELROOT_HUB_PUBLISH_TOKEN`: publishing bearer token, at least 32 bytes.
+- `NELROOT_HUB_STORAGE_BACKEND`: defaults to `garage`; use `local` only for
+  development and the integration smoke test.
+- `NELROOT_HUB_S3_ENDPOINT`: Garage S3 API endpoint, e.g.
+  `https://s3.example.org`.
+- `NELROOT_HUB_S3_BUCKET`: dedicated bucket for NELRoot Hub objects.
+- `NELROOT_HUB_S3_REGION`: Garage region label; defaults to `garage`.
+- `NELROOT_HUB_S3_ACCESS_KEY_ID` and
+  `NELROOT_HUB_S3_SECRET_ACCESS_KEY`: bucket-scoped Garage S3 credentials.
+- `NELROOT_HUB_S3_ALLOW_HTTP`: must be set to `true` only for local/private
+  development endpoints. Production must use HTTPS.
 
-Example configuration (replace the URL and token with deployment-specific
-values; do not commit secrets):
+Example production configuration (keep credentials in Railway Variables or
+another secret manager; never commit them):
 
-    export NELROOT_HUB_BIND=127.0.0.1:8787
-    export NELROOT_HUB_DATA_DIR=/var/lib/nelroot-hub
-    export NELROOT_HUB_PUBLIC_URL=https://hub.example.org
+    export NELROOT_HUB_BIND=0.0.0.0:8787
+    export NELROOT_HUB_PUBLIC_URL=https://nelroot-image-hub.example.org
+    export NELROOT_HUB_STORAGE_BACKEND=garage
+    export NELROOT_HUB_S3_ENDPOINT=https://s3.example.org
+    export NELROOT_HUB_S3_BUCKET=nelroot-images
+    export NELROOT_HUB_S3_REGION=garage
+    export NELROOT_HUB_S3_ACCESS_KEY_ID='...'
+    export NELROOT_HUB_S3_SECRET_ACCESS_KEY='...'
     export NELROOT_HUB_PUBLISH_TOKEN='replace-with-a-long-random-secret'
     ./target/release/nelroot-hub
+
+For local smoke tests only:
+
+    export NELROOT_HUB_STORAGE_BACKEND=local
+    export NELROOT_HUB_LOCAL_DIR="$(pwd)/.nelroot-hub-test-data"
 
 API endpoints:
 
@@ -231,58 +246,44 @@ API endpoints:
 | GET | `/v1/catalog` | Public |
 | GET | `/v1/manifests/{manifest_sha256}` | Public |
 | GET | `/v1/artifacts/{artifact_sha256}` | Public |
-| POST | `/v1/artifacts/{artifact_sha256}` | Bearer token |
+| POST | `/v1/artifacts/{sha256}` | Bearer token |
 | POST | `/v1/manifests` | Bearer token |
+
+Object layout in Garage:
+
+    catalog.json
+    manifests/<manifest-sha256>.json
+    artifacts/<artifact-sha256>.tar.gz
 
 Publishing flow:
 
 1. Build a gzip-compressed rootfs archive and calculate its SHA-256 digest.
-2. Upload the archive bytes to `POST /v1/artifacts/{sha256}` with
-   `Authorization: Bearer <token>`.
-3. Prepare a schema-v1 manifest whose rootfs format is `tar.gz`, whose
-   `size_bytes` and `sha256` match the uploaded archive, and whose initial
-   `download_url` is a valid HTTPS URL (the server replaces it with its own
-   canonical artifact URL).
-4. Publish the JSON manifest to `POST /v1/manifests` with the same bearer
-   token. The server validates the manifest, verifies the stored artifact,
-   writes the immutable content-addressed manifest, and atomically updates the
-   catalog.
+2. Upload the archive to `POST /v1/artifacts/{sha256}` with the bearer token.
+3. Publish the schema-v1 manifest to `POST /v1/manifests`.
+4. The Hub verifies the object digest and exact size, stores the immutable
+   manifest, and updates `catalog.json` in Garage.
 
-Example upload:
+The publisher CLI performs these steps with one command:
 
-    sha256sum alpine-rootfs.tar.gz
-    curl --fail-with-body -X POST \
-      -H "Authorization: Bearer $NELROOT_HUB_PUBLISH_TOKEN" \
-      --data-binary @alpine-rootfs.tar.gz \
-      "https://hub.example.org/v1/artifacts/<sha256>"
+    nelroot image hub-publish ./manifest.json ./rootfs.tar.gz --hub https://nelroot-image-hub.example.org
 
-Example manifest publication:
+Artifacts are immutable and addressed by SHA-256. A previously stored digest
+cannot be replaced with different bytes. Catalog writes are serialized within
+one Hub process and each object write is atomic at the object-store level.
 
-    curl --fail-with-body -X POST \
-      -H "Authorization: Bearer $NELROOT_HUB_PUBLISH_TOKEN" \
-      -H "Content-Type: application/json" \
-      --data-binary @manifest.json \
-      https://hub.example.org/v1/manifests
+Operational notes:
 
-Storage uses immutable SHA-256 filenames for artifacts and manifests. Existing
-image IDs cannot be overwritten: publish a new version/architecture using a
-new ID. Catalog updates are serialized within one server process and written
-through a temporary file followed by rename.
-
-Current limits and deployment boundaries:
-
-- Uploaded rootfs archives are limited to 512 MiB; manifests and catalogs are
-  limited to 8 MiB by the metadata contract.
-- This first server uses a local filesystem backend and one process. It is not
-  yet a horizontally scaled object-storage service.
-- TLS termination, DNS, reverse proxying, rate limiting, backups, monitoring
-  and secret rotation must be configured by the deployment operator.
-- Publishing uses one bearer token; per-user accounts, scoped credentials,
-  moderation, signed provenance and key rotation are not implemented yet.
-- The CLI now supports public catalog search, verified image pull/update and
-  bearer-token image publishing. Interactive account management, scoped
-  credentials, moderation and credential rotation are still not implemented.
-
+- Garage credentials should be scoped to the dedicated NELRoot bucket.
+- Keep the bucket private; the Hub serves public downloads after verifying the
+  requested content-addressed object.
+- Back up the Garage metadata and data volumes, and test restore procedures.
+- The current upload endpoint buffers one artifact in memory and caps it at
+  512 MiB. Streaming multipart uploads are a separate follow-up before raising
+  this limit for very large root filesystems.
+- The catalog lock is process-local. Run one Hub writer replica until a
+  distributed catalog concurrency strategy is implemented.
+- TLS, DNS, rate limiting, monitoring and secret rotation remain deployment
+  responsibilities.
 
 ## Publishing Alpine Linux Mini Root Filesystem
 
