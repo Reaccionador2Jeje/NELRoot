@@ -5,6 +5,13 @@ edition = "2024"
 description = "Independent Linux execution and virtualization engine"
 license = "MIT"
 repository = "https://github.com/Reaccionador2Jeje/NELRoot"
+homepage = "https://github.com/Reaccionador2Jeje/NELRoot"
+documentation = "https://docs.rs/nelroot"
+readme = "README.md"
+rust-version = "1.89"
+default-run = "nelroot"
+keywords = ["linux", "rootless", "runtime", "virtualization", "cli"]
+categories = ["command-line-utilities", "os"]
 
 [[bin]]
 name = "nelroot"
