@@ -90,9 +90,9 @@ command-line argument:
 
 Before uploading, the client validates the manifest, verifies the archive's
 exact size and SHA-256, and enforces the 512 MiB artifact limit. The CLI publisher sends the verified archive to the Hub, which stores it as
-an immutable object in Garage. The same path is used by all official distro
+an immutable object in Tigris. The same path is used by all official distro
 publisher scripts; they no longer create a second copy in GitHub Releases.
-The Hub stores the catalog and content-addressed manifests in the same Garage
+The Hub stores the catalog and content-addressed manifests in the same Tigris
 bucket. NELRoot still verifies the downloaded archive's exact size and
 SHA-256 before import.
 
@@ -191,10 +191,10 @@ multiple rootfs variants and delta updates. They must remain explicit and
 versioned; clients must reject unknown schema versions rather than guessing.
 
 
-## First-party Hub HTTP server (Garage-backed)
+## First-party Hub HTTP server (Tigris-backed)
 
 The repository includes a separate `nelroot-hub` server binary. In production,
-the Hub uses Garage through its S3-compatible API. Catalogs, manifests and
+the Hub uses Tigris through its S3-compatible API. Catalogs, manifests and
 rootfs artifacts are stored as objects in one dedicated bucket; the Hub remains
 the authenticated publishing API and public read API.
 
@@ -208,15 +208,15 @@ Required environment variables:
 - `NELROOT_HUB_PUBLIC_URL`: externally reachable HTTPS base URL, without a
   trailing slash.
 - `NELROOT_HUB_PUBLISH_TOKEN`: publishing bearer token, at least 32 bytes.
-- `NELROOT_HUB_STORAGE_BACKEND`: defaults to `garage`; use `local` only for
+- `NELROOT_HUB_STORAGE_BACKEND`: defaults to `tigris`; use `local` only for
   development and the integration smoke test.
-- `NELROOT_HUB_S3_ENDPOINT`: Garage S3 API endpoint, e.g.
+- `NELROOT_HUB_TIGRIS_ENDPOINT`: Tigris S3 API endpoint, e.g.
   `https://s3.example.org`.
-- `NELROOT_HUB_S3_BUCKET`: dedicated bucket for NELRoot Hub objects.
-- `NELROOT_HUB_S3_REGION`: Garage region label; defaults to `garage`.
-- `NELROOT_HUB_S3_ACCESS_KEY_ID` and
-  `NELROOT_HUB_S3_SECRET_ACCESS_KEY`: bucket-scoped Garage S3 credentials.
-- `NELROOT_HUB_S3_ALLOW_HTTP`: must be set to `true` only for local/private
+- `NELROOT_HUB_TIGRIS_BUCKET`: dedicated bucket for NELRoot Hub objects.
+- `NELROOT_HUB_TIGRIS_REGION`: SigV4 signing region; defaults to `auto`.
+- `NELROOT_HUB_TIGRIS_ACCESS_KEY_ID` and
+  `NELROOT_HUB_TIGRIS_SECRET_ACCESS_KEY`: bucket-scoped Tigris S3 credentials.
+- `NELROOT_HUB_TIGRIS_ALLOW_HTTP`: must be set to `true` only for local/private
   development endpoints. Production must use HTTPS.
 
 Example production configuration (keep credentials in Railway Variables or
@@ -224,12 +224,12 @@ another secret manager; never commit them):
 
     export NELROOT_HUB_BIND=0.0.0.0:8787
     export NELROOT_HUB_PUBLIC_URL=https://nelroot-image-hub.example.org
-    export NELROOT_HUB_STORAGE_BACKEND=garage
-    export NELROOT_HUB_S3_ENDPOINT=https://s3.example.org
-    export NELROOT_HUB_S3_BUCKET=nelroot-images
-    export NELROOT_HUB_S3_REGION=garage
-    export NELROOT_HUB_S3_ACCESS_KEY_ID='...'
-    export NELROOT_HUB_S3_SECRET_ACCESS_KEY='...'
+    export NELROOT_HUB_STORAGE_BACKEND=tigris
+    export NELROOT_HUB_TIGRIS_ENDPOINT=https://t3.storage.dev
+    export NELROOT_HUB_TIGRIS_BUCKET=nelroot-images
+    export NELROOT_HUB_TIGRIS_REGION=auto
+    export NELROOT_HUB_TIGRIS_ACCESS_KEY_ID='...'
+    export NELROOT_HUB_TIGRIS_SECRET_ACCESS_KEY='...'
     export NELROOT_HUB_PUBLISH_TOKEN='replace-with-a-long-random-secret'
     ./target/release/nelroot-hub
 
@@ -249,7 +249,7 @@ API endpoints:
 | POST | `/v1/artifacts/{sha256}` | Bearer token |
 | POST | `/v1/manifests` | Bearer token |
 
-Object layout in Garage:
+Object layout in Tigris:
 
     catalog.json
     manifests/<manifest-sha256>.json
@@ -261,7 +261,7 @@ Publishing flow:
 2. Upload the archive to `POST /v1/artifacts/{sha256}` with the bearer token.
 3. Publish the schema-v1 manifest to `POST /v1/manifests`.
 4. The Hub verifies the object digest and exact size, stores the immutable
-   manifest, and updates `catalog.json` in Garage.
+   manifest, and updates `catalog.json` in Tigris.
 
 The publisher CLI performs these steps with one command:
 
@@ -273,10 +273,10 @@ one Hub process and each object write is atomic at the object-store level.
 
 Operational notes:
 
-- Garage credentials should be scoped to the dedicated NELRoot bucket.
+- Tigris credentials should be scoped to the dedicated NELRoot bucket.
 - Keep the bucket private; the Hub serves public downloads after verifying the
   requested content-addressed object.
-- Back up the Garage metadata and data volumes, and test restore procedures.
+- Enable appropriate bucket versioning/backup protections and periodically test recovery.
 - The current upload endpoint buffers one artifact in memory and caps it at
   512 MiB. Streaming multipart uploads are a separate follow-up before raising
   this limit for very large root filesystems.
@@ -287,9 +287,9 @@ Operational notes:
 
 ### Migrating the existing live catalog
 
-Do not point the production Hub at a new empty Garage bucket and immediately
+Do not point the production Hub at a new empty Tigris bucket and immediately
 switch traffic: existing manifests and rootfs archives must be copied first.
-Deploy the Garage-backed Hub to a separate staging URL, configure its bucket and
+Deploy the Tigris-backed Hub to a separate staging URL, configure its bucket and
 credentials, and verify `/healthz` and `/v1/catalog`.
 
 Then run the migration from a Linux machine with a current NELRoot CLI:
@@ -297,12 +297,12 @@ Then run the migration from a Linux machine with a current NELRoot CLI:
     export NELROOT_HUB_SOURCE_URL=https://nelroot-image-hub-production.up.railway.app
     export NELROOT_HUB_TARGET_URL=https://nelroot-hub-staging.example.org
     export NELROOT_HUB_PUBLISH_TOKEN='target-hub-publishing-token'
-    bash scripts/migrate-hub-to-garage.sh
+    bash scripts/migrate-hub-to-tigris.sh
     unset NELROOT_HUB_PUBLISH_TOKEN
 
 The script reads the source catalog, fetches every manifest and rootfs archive,
 checks each archive's SHA-256 and exact size, and republishes it through the
-target Hub so the artifact and metadata land in Garage. It skips image and
+target Hub so the artifact and metadata land in Tigris. It skips image and
 architecture pairs already present in the target catalog, so a partially
 completed migration can be resumed. It never deletes or modifies the source
 Hub. Keep the old service available until the new catalog and sample pulls have
