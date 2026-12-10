@@ -13,7 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use nelroot::core::hub::{self, HubCatalog, HubCatalogEntry, HubManifest};
-use object_store::{ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, path::Path as ObjectPath};
+use object_store::{ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem, path::Path as ObjectPath};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -446,14 +446,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("HTTP Garage endpoints require NELROOT_HUB_S3_ALLOW_HTTP=true; use HTTPS in production".into());
     }
 
-    let store = AmazonS3Builder::new()
-        .with_bucket_name(required_env("NELROOT_HUB_S3_BUCKET")?)
-        .with_region(env::var("NELROOT_HUB_S3_REGION").unwrap_or_else(|_| "garage".into()))
-        .with_endpoint(endpoint)
-        .with_access_key_id(required_env("NELROOT_HUB_S3_ACCESS_KEY_ID")?)
-        .with_secret_access_key(required_env("NELROOT_HUB_S3_SECRET_ACCESS_KEY")?)
-        .with_allow_http(parsed_endpoint.scheme() == "http")
-        .build()?;
+    let backend = env::var("NELROOT_HUB_STORAGE_BACKEND").unwrap_or_else(|_| "garage".into());
+    let store: Arc<dyn ObjectStore> = match backend.as_str() {
+        "garage" => Arc::new(
+            AmazonS3Builder::new()
+                .with_bucket_name(required_env("NELROOT_HUB_S3_BUCKET")?)
+                .with_region(env::var("NELROOT_HUB_S3_REGION").unwrap_or_else(|_| "garage".into()))
+                .with_endpoint(endpoint)
+                .with_access_key_id(required_env("NELROOT_HUB_S3_ACCESS_KEY_ID")?)
+                .with_secret_access_key(required_env("NELROOT_HUB_S3_SECRET_ACCESS_KEY")?)
+                .with_allow_http(parsed_endpoint.scheme() == "http")
+                .build()?,
+        ),
+        "local" => {
+            let local_dir = required_env("NELROOT_HUB_LOCAL_DIR")?;
+            Arc::new(LocalFileSystem::new_with_prefix(local_dir)?)
+        }
+        _ => return Err("NELROOT_HUB_STORAGE_BACKEND must be 'garage' or 'local'".into()),
+    };
 
     let publish_token = required_env("NELROOT_HUB_PUBLISH_TOKEN")?;
     if publish_token.len() < 32 {
@@ -506,7 +516,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(&bind).await?;
     println!("NELRoot Image Hub listening on http://{bind}");
     println!("Public URL configured as {parsed_url}");
-    println!("Object storage: Garage / S3-compatible API");
+    println!("Object storage backend: {backend}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
