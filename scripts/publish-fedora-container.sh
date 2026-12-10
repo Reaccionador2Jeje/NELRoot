@@ -58,7 +58,8 @@ curl -fL --retry 3 "$URL" -o "$WORK/$NAME"
 printf '%s  %s\n' "$HASH" "$WORK/$NAME" | sha256sum -c --status
 # Fedora distributes an OCI image archive, not a plain rootfs tarball.
 nelroot_extract_rootfs "$WORK/$NAME" "$WORK/oci" xz
-umoci unpack --image "$WORK/oci:latest" "$WORK/unpacked"
+# Unpack the OCI layer as root so ownership and image metadata are handled consistently.
+nelroot_privileged umoci unpack --image "$WORK/oci:latest" "$WORK/unpacked"
 [[ -d "$WORK/unpacked/rootfs" ]] || { echo "umoci did not produce an OCI rootfs" >&2; exit 1; }
 nelroot_pack_rootfs "$WORK/unpacked/rootfs" "$WORK/rootfs.tar.gz"
 ROOT_HASH="$(sha256sum "$WORK/rootfs.tar.gz" | awk '{print $1}')"
