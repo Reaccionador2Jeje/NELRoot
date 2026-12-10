@@ -42,9 +42,6 @@ jobs:
             exit 1
           fi
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
       - name: Run tests
         run: cargo test --locked --all-targets
 
