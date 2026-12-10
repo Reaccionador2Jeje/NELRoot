@@ -1,0 +1,80 @@
+name: Publish Void and Fedora to NELRoot Hub
+
+on:
+  workflow_dispatch:
+    inputs:
+      void_release_date:
+        description: "Official Void ROOTFS snapshot date"
+        required: true
+        default: "20250202"
+        type: string
+      fedora_version:
+        description: "Fedora release number"
+        required: true
+        default: "45"
+        type: string
+      fedora_compose:
+        description: "Fedora Container Base compose"
+        required: true
+        default: "1.4"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish distro root filesystems sequentially
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      NELROOT_HUB_URL: https://nelroot-image-hub-production.up.railway.app
+      NELROOT_HUB_PUBLISH_TOKEN: ${{ secrets.NELROOT_HUB_PUBLISH_TOKEN }}
+      VOID_RELEASE_DATE: ${{ inputs.void_release_date }}
+      FEDORA_VERSION: ${{ inputs.fedora_version }}
+      FEDORA_COMPOSE: ${{ inputs.fedora_compose }}
+
+    steps:
+      - name: Checkout NELRoot
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install distro archive tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xz-utils umoci
+
+      - name: Build NELRoot CLI
+        run: |
+          cargo build --release --locked --bin nelroot
+          echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
+
+      - name: Validate publisher scripts
+        run: |
+          bash -n scripts/lib/rootfs-archive.sh
+          bash -n scripts/lib/github-release-artifacts.sh
+          bash -n scripts/publish-void-rootfs.sh
+          bash -n scripts/publish-fedora-container.sh
+          bash -n scripts/publish-all-images.sh
+          scripts/publish-all-images.sh --list
+
+      - name: Check publishing credentials
+        shell: bash
+        run: |
+          if [[ -z "${NELROOT_HUB_PUBLISH_TOKEN:-}" || ${#NELROOT_HUB_PUBLISH_TOKEN} -lt 32 ]]; then
+            echo "::error::Add the NELROOT_HUB_PUBLISH_TOKEN repository Actions secret before running this workflow."
+            exit 1
+          fi
+
+      - name: Publish Void Linux variants
+        run: bash scripts/publish-all-images.sh --only void
+
+      - name: Publish Fedora Container Base variants
+        run: bash scripts/publish-all-images.sh --only fedora
+
+      - name: Verify published catalog entries
+        run: |
+          nelroot image hub-remote-search void --hub "$NELROOT_HUB_URL"
+          nelroot image hub-remote-search fedora --hub "$NELROOT_HUB_URL"
