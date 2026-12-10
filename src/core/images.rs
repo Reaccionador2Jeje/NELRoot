@@ -212,7 +212,10 @@ pub fn download_archive(
 }
 
 /// Resolve a tar symlink target as a path inside the extracted Linux root.
-fn rootfs_symlink_target(link_path: &Path, target: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn rootfs_symlink_target(
+    link_path: &Path,
+    target: &Path,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
     use std::path::Component;
 
     let mut resolved = if target.is_absolute() {
@@ -243,10 +246,15 @@ fn rootfs_symlink_target(link_path: &Path, target: &Path) -> Result<PathBuf, Box
                     return Err(format!(
                         "symlink target escapes the root filesystem: {}",
                         target.display()
-                    ).into());
+                    )
+                    .into());
                 }
             }
-            Component::Prefix(_) => return Err("platform-prefixed symlink target is not valid in a Linux rootfs".into()),
+            Component::Prefix(_) => {
+                return Err(
+                    "platform-prefixed symlink target is not valid in a Linux rootfs".into(),
+                );
+            }
         }
     }
 
@@ -299,9 +307,14 @@ fn unpack_rootfs_archive(
         let entry_path = entry.path()?.into_owned();
 
         if entry_path.components().any(|component| {
-            matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
         }) {
-            return Err(format!("archive contains an unsafe path: {}", entry_path.display()).into());
+            return Err(
+                format!("archive contains an unsafe path: {}", entry_path.display()).into(),
+            );
         }
 
         let entry_type = entry.header().entry_type();
@@ -368,21 +381,31 @@ fn unpack_rootfs_archive(
             if let Component::Normal(part) = component {
                 checked_parent.push(part);
                 let metadata = fs::symlink_metadata(&checked_parent).map_err(|_| {
-                    format!("symlink parent directory is missing: {}", checked_parent.display())
+                    format!(
+                        "symlink parent directory is missing: {}",
+                        checked_parent.display()
+                    )
                 })?;
                 if !metadata.file_type().is_dir() {
                     return Err(format!(
                         "refusing to create a symlink beneath a non-directory or symlink: {}",
                         checked_parent.display()
-                    ).into());
+                    )
+                    .into());
                 }
             }
         }
         if !parent.is_dir() {
-            return Err(format!("symlink parent directory is missing: {}", parent.display()).into());
+            return Err(
+                format!("symlink parent directory is missing: {}", parent.display()).into(),
+            );
         }
         if fs::symlink_metadata(&destination).is_ok() {
-            return Err(format!("symlink path already exists in archive: {}", destination.display()).into());
+            return Err(format!(
+                "symlink path already exists in archive: {}",
+                destination.display()
+            )
+            .into());
         }
         std::os::unix::fs::symlink(&target, &destination)?;
     }
