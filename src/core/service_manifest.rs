@@ -90,12 +90,21 @@ impl ServiceManifest {
                 return Err(format!("service '{}' has too many arguments", service.name));
             }
             if service.command.len() > 4096
-                || service.args.iter().any(|arg| arg.len() > 4096 || arg.contains('\0'))
+                || service
+                    .args
+                    .iter()
+                    .any(|arg| arg.len() > 4096 || arg.contains('\0'))
             {
-                return Err(format!("service '{}' contains an invalid or oversized argument", service.name));
+                return Err(format!(
+                    "service '{}' contains an invalid or oversized argument",
+                    service.name
+                ));
             }
             if service.environment.len() > 128 {
-                return Err(format!("service '{}' has too many environment variables", service.name));
+                return Err(format!(
+                    "service '{}' has too many environment variables",
+                    service.name
+                ));
             }
             for (key, value) in &service.environment {
                 if !valid_environment_key(key)
@@ -138,9 +147,10 @@ fn guest_absolute_path(value: &str) -> bool {
     if value == "/" {
         return true;
     }
-    !value[1..].split('/').any(|component| {
-        component.is_empty() || component == "." || component == ".."
-    }) && Path::new(value).is_absolute()
+    !value[1..]
+        .split('/')
+        .any(|component| component.is_empty() || component == "." || component == "..")
+        && Path::new(value).is_absolute()
 }
 
 #[cfg(test)]
@@ -190,11 +200,15 @@ mod tests {
     #[test]
     fn rejects_invalid_environment_keys_and_control_characters() {
         let mut manifest = valid_manifest();
-        manifest.services[0].environment.insert("BAD-KEY".to_owned(), "x".to_owned());
+        manifest.services[0]
+            .environment
+            .insert("BAD-KEY".to_owned(), "x".to_owned());
         assert!(manifest.validate().is_err());
 
         let mut manifest = valid_manifest();
-        manifest.services[0].environment.insert("SAFE".to_owned(), "line\nbreak".to_owned());
+        manifest.services[0]
+            .environment
+            .insert("SAFE".to_owned(), "line\nbreak".to_owned());
         assert!(manifest.validate().is_err());
     }
 
