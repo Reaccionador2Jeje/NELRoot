@@ -19,6 +19,7 @@ on:
       - "scripts/lib/github-release-artifacts.sh"
       - "scripts/publish-*.sh"
       - "scripts/smoke-test-hub.sh"
+      - "scripts/migrate-hub-to-tigris.sh"
       - ".github/workflows/hub-artifact-backend.yml"
 
 permissions:
