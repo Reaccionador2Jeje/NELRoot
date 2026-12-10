@@ -1,6 +1,6 @@
 //! First-party NELRoot Image Hub HTTP service backed by S3-compatible object storage.
 //!
-//! Garage is configured through NELROOT_HUB_S3_* environment variables.
+//! Tigris is configured through NELROOT_HUB_TIGRIS_* environment variables.
 //! Public reads are unauthenticated; uploads and manifest publication require
 //! the bearer token. Artifacts and metadata are immutable/content-addressed.
 
@@ -123,7 +123,7 @@ fn storage_error(error: object_store::Error, missing_message: &str) -> ApiError 
         }
         other => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Garage object storage error: {other}"),
+            format!("Tigris object storage error: {other}"),
         ),
     }
 }
@@ -149,7 +149,7 @@ async fn write_object(state: &AppState, key: &str, bytes: &[u8]) -> ApiResult<()
         .map_err(|error| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("could not write Garage object: {error}"),
+                format!("could not write Tigris object: {error}"),
             )
         })?;
     Ok(())
@@ -425,10 +425,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("NELROOT_HUB_PUBLIC_URL must be an HTTPS URL without credentials".into());
     }
 
-    let backend = env::var("NELROOT_HUB_STORAGE_BACKEND").unwrap_or_else(|_| "garage".into());
+    let backend = env::var("NELROOT_HUB_STORAGE_BACKEND").unwrap_or_else(|_| "tigris".into());
     let store: Arc<dyn ObjectStore> = match backend.as_str() {
-        "garage" => {
-            let endpoint = required_env("NELROOT_HUB_S3_ENDPOINT")?;
+        "tigris" => {
+            let endpoint = env::var("NELROOT_HUB_TIGRIS_ENDPOINT").unwrap_or_else(|_| "https://t3.storage.dev".into());
             let parsed_endpoint = reqwest::Url::parse(&endpoint)?;
             if !matches!(parsed_endpoint.scheme(), "https" | "http")
                 || parsed_endpoint.host_str().is_none()
@@ -437,20 +437,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || parsed_endpoint.query().is_some()
                 || parsed_endpoint.fragment().is_some()
             {
-                return Err("NELROOT_HUB_S3_ENDPOINT must be an HTTP(S) endpoint URL without credentials, query or fragment".into());
+                return Err("NELROOT_HUB_TIGRIS_ENDPOINT must be an HTTP(S) endpoint URL without credentials, query or fragment".into());
             }
             if parsed_endpoint.scheme() == "http"
-                && env::var("NELROOT_HUB_S3_ALLOW_HTTP").as_deref() != Ok("true")
+                && env::var("NELROOT_HUB_TIGRIS_ALLOW_HTTP").as_deref() != Ok("true")
             {
-                return Err("HTTP Garage endpoints require NELROOT_HUB_S3_ALLOW_HTTP=true; use HTTPS in production".into());
+                return Err("HTTP Tigris-compatible endpoints require NELROOT_HUB_TIGRIS_ALLOW_HTTP=true; use HTTPS in production".into());
             }
             Arc::new(
                 AmazonS3Builder::new()
-                    .with_bucket_name(required_env("NELROOT_HUB_S3_BUCKET")?)
-                    .with_region(env::var("NELROOT_HUB_S3_REGION").unwrap_or_else(|_| "garage".into()))
+                    .with_bucket_name(required_env("NELROOT_HUB_TIGRIS_BUCKET")?)
+                    .with_region(env::var("NELROOT_HUB_TIGRIS_REGION").unwrap_or_else(|_| "auto".into()))
                     .with_endpoint(endpoint)
-                    .with_access_key_id(required_env("NELROOT_HUB_S3_ACCESS_KEY_ID")?)
-                    .with_secret_access_key(required_env("NELROOT_HUB_S3_SECRET_ACCESS_KEY")?)
+                    .with_access_key_id(required_env("NELROOT_HUB_TIGRIS_ACCESS_KEY_ID")?)
+                    .with_secret_access_key(required_env("NELROOT_HUB_TIGRIS_SECRET_ACCESS_KEY")?)
                     .with_allow_http(parsed_endpoint.scheme() == "http")
                     .build()?,
             )
@@ -460,7 +460,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::fs::create_dir_all(&local_dir)?;
             Arc::new(LocalFileSystem::new_with_prefix(local_dir)?)
         }
-        _ => return Err("NELROOT_HUB_STORAGE_BACKEND must be 'garage' or 'local'".into()),
+        _ => return Err("NELROOT_HUB_STORAGE_BACKEND must be 'tigris' or 'local'".into()),
     };
 
     let publish_token = required_env("NELROOT_HUB_PUBLISH_TOKEN")?;
@@ -496,7 +496,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Validate the persisted catalog before accepting traffic.
     load_catalog_file(&state).await.map_err(|error| {
-        format!("could not load NELRoot Hub catalog from Garage: {}", error.1)
+        format!("could not load NELRoot Hub catalog from object storage: {}", error.1)
     })?;
 
     let app = Router::new()
