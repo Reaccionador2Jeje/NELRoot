@@ -1,6 +1,6 @@
 {
   "name": "nelroot",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Independent Linux execution and virtualization engine — official NELRoot CLI",
   "license": "MIT",
   "author": "AtDev",
