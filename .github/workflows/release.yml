@@ -83,6 +83,8 @@ jobs:
         run: sdkmanager "ndk;27.2.12479018"
       - name: Build
         shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-C target-cpu=x86-64' || '' }}
         run: |
           if [ "${{ matrix.target }}" = "aarch64-linux-android" ]; then
             export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
