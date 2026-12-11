@@ -84,7 +84,9 @@ jobs:
       - name: Build
         shell: bash
         env:
-          RUSTFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-C target-cpu=x86-64' || '' }}
+          RUSTFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-C target-cpu=x86-64 -C link-arg=-Wl,-z,x86-64-baseline' || '' }}
+          CFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-march=x86-64 -mtune=generic' || '' }}
+          CXXFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-march=x86-64 -mtune=generic' || '' }}
         run: |
           if [ "${{ matrix.target }}" = "aarch64-linux-android" ]; then
             export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
@@ -109,6 +111,16 @@ jobs:
             export PATH="$TOOLCHAIN:$PATH"
           fi
           cargo build --release --target ${{ matrix.target }}
+      - name: Verify Linux x86_64 baseline ISA
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          readelf -n target/${{ matrix.target }}/release/nelroot | tee /tmp/nelroot-elf-notes.txt
+          grep -q 'x86-64-baseline' /tmp/nelroot-elf-notes.txt
+          if grep -Eq 'x86-64-v[234]' /tmp/nelroot-elf-notes.txt; then
+            echo "::error::Linux x86_64 binary still requires an ISA level newer than baseline"
+            exit 1
+          fi
       - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
         shell: bash
