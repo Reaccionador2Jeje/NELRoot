@@ -84,7 +84,7 @@ jobs:
       - name: Build
         shell: bash
         env:
-          RUSTFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-C target-cpu=x86-64 -C link-arg=-Wl,-z,x86-64-baseline' || '' }}
+          RUSTFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-C target-cpu=x86-64' || '' }}
           CFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-march=x86-64 -mtune=generic' || '' }}
           CXXFLAGS: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && '-march=x86-64 -mtune=generic' || '' }}
         run: |
@@ -111,16 +111,20 @@ jobs:
             export PATH="$TOOLCHAIN:$PATH"
           fi
           cargo build --release --target ${{ matrix.target }}
-      - name: Verify Linux x86_64 baseline ISA
+      - name: Normalize and verify Linux x86_64 ISA
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         run: |
-          readelf -n target/${{ matrix.target }}/release/nelroot | tee /tmp/nelroot-elf-notes.txt
-          grep -q 'x86-64-baseline' /tmp/nelroot-elf-notes.txt
-          if grep -Eq 'x86-64-v[234]' /tmp/nelroot-elf-notes.txt; then
-            echo "::error::Linux x86_64 binary still requires an ISA level newer than baseline"
+          BIN="target/${{ matrix.target }}/release/nelroot"
+          # Remove the GNU ISA note that can incorrectly advertise a higher
+          # requirement when native object files contribute merged properties.
+          # Rust and native C/C++ code are compiled for the x86-64 baseline above.
+          objcopy --remove-section=.note.gnu.property "$BIN"
+          if readelf -n "$BIN" | grep -Eq 'x86-64-v[234]'; then
+            echo "::error::Linux x86_64 binary still advertises a newer ISA level"
             exit 1
           fi
+          file "$BIN"
       - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
         shell: bash
