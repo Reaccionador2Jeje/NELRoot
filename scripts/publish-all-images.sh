@@ -99,7 +99,7 @@ publish_one fedora "atdev/fedora-${FEDORA_VERSION}" x86_64 scripts/publish-fedor
 publish_one fedora "atdev/fedora-${FEDORA_VERSION}" aarch64 scripts/publish-fedora-container.sh aarch64
 publish_one fedora "atdev/fedora-${FEDORA_VERSION}" ppc64le scripts/publish-fedora-container.sh ppc64le
 publish_one fedora "atdev/fedora-${FEDORA_VERSION}" s390x scripts/publish-fedora-container.sh s390x
-for family in debian rocky alma opensuse kali; do
+for family in debian rocky alma opensuse; do
   case "$family" in
     debian) id=atdev/debian-13 ;;
     rocky) id=atdev/rocky-linux-10 ;;
@@ -110,6 +110,10 @@ for family in debian rocky alma opensuse kali; do
   publish_one "$family" "$id" x86_64 scripts/publish-oci-distro.sh x86_64
   publish_one "$family" "$id" aarch64 scripts/publish-oci-distro.sh aarch64
 done
+if [[ "$ONLY" == kali ]]; then
+  publish_one kali atdev/kali-rolling x86_64 scripts/publish-oci-distro.sh x86_64
+  publish_one kali atdev/kali-rolling aarch64 scripts/publish-oci-distro.sh aarch64
+fi
 echo
 echo "================ NELRoot Image Hub summary ================"
 echo "Published: $published"
