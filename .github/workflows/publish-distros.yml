@@ -31,7 +31,8 @@ jobs:
           set -euo pipefail
           case "$REQUESTED_FAMILY" in
             all) echo 'families=["ubuntu","alpine","arch","void","fedora","debian","rocky","alma","opensuse"]' >> "$GITHUB_OUTPUT" ;;
-            enterprise) echo 'families=["rocky","alma","opensuse"]' >> "$GITHUB_OUTPUT" ;;\n            others) echo 'families=["alpine","arch","void","fedora","debian","rocky","alma","opensuse"]' >> "$GITHUB_OUTPUT" ;;
+            enterprise) echo 'families=["rocky","alma","opensuse"]' >> "$GITHUB_OUTPUT" ;;
+            others) echo 'families=["alpine","arch","void","fedora","debian","rocky","alma","opensuse"]' >> "$GITHUB_OUTPUT" ;;
             ubuntu|alpine|arch|void|fedora|debian|rocky|alma|opensuse|kali) printf 'families=["%s"]\n' "$REQUESTED_FAMILY" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::Unsupported distribution family: $REQUESTED_FAMILY"; exit 2 ;;
           esac
