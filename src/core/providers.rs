@@ -140,8 +140,8 @@ mod tests {
 
     #[test]
     fn descriptor_is_serializable() {
-        let provider = CloudflareWorkersProvider::new("https://edge.example")
-            .expect("valid HTTPS endpoint");
+        let provider =
+            CloudflareWorkersProvider::new("https://edge.example").expect("valid HTTPS endpoint");
         let json = serde_json::to_value(provider.descriptor()).expect("serialize descriptor");
 
         assert_eq!(json["id"], "cloudflare-workers");

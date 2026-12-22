@@ -6,10 +6,10 @@ pub mod hub_signing;
 pub mod images;
 pub mod loader;
 pub mod logging;
-pub mod providers;
 #[cfg(target_os = "linux")]
 pub mod memory;
 pub mod process;
+pub mod providers;
 pub mod registry;
 pub mod runtime;
 pub mod server;
