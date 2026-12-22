@@ -462,6 +462,18 @@ impl MappedElf {
         {
             return Err("ELF copy range includes an unmapped page");
         }
+        // execute-only pages (PF_X without PF_R) are mapped PROT_EXEC only, so a
+        // plain memcpy would fault. Temporarily add read permission while copying.
+        let needs_read = self.page_permissions[first_page..=last_page]
+            .iter()
+            .any(|permissions| permissions.0 & 1 == 0);
+        let start = unsafe { self.base.as_ptr().add(first_page * self.page_size) };
+        let span = (last_page - first_page + 1) * self.page_size;
+        if needs_read
+            && unsafe { libc::mprotect(start.cast(), span, libc::PROT_READ | libc::PROT_EXEC) } != 0
+        {
+            return Err("could not temporarily make execute-only pages readable");
+        }
         let mut bytes = vec![0_u8; length];
         // SAFETY: the complete range is within this owned mmap reservation,
         // and every covered page belongs to a PT_LOAD mapping.
@@ -471,6 +483,20 @@ impl MappedElf {
                 bytes.as_mut_ptr(),
                 length,
             );
+        }
+        if needs_read {
+            for (index, permissions) in self.page_permissions[first_page..=last_page]
+                .iter()
+                .enumerate()
+            {
+                let page = first_page + index;
+                let address = unsafe { self.base.as_ptr().add(page * self.page_size) };
+                if unsafe { libc::mprotect(address.cast(), self.page_size, permissions.native()) }
+                    != 0
+                {
+                    return Err("could not restore execute-only page permissions");
+                }
+            }
         }
         Ok(bytes)
     }
