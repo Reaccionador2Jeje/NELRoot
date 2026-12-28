@@ -1,0 +1,13 @@
+{
+  "name": "nelroot-hub",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-28",
+  "workers_dev": true,
+  "account_id": "36ba7fa76174619f470aa7b384e8e6e7",
+  "kv_namespaces": [
+    {
+      "binding": "HUB",
+      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+    }
+  ]
+}
