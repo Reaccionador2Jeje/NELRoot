@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
         run("gh","release","create",tag,"--repo",repo,"--title",tag,"--notes","NELRoot verified root filesystem")
     import shutil
     shutil.copyfile(a.archive,t/asset)
-    run("gh","release","upload",tag,str(t/asset),"--repo",repo)
+    run("gh","release","upload",tag,str(t/asset),"--repo",repo,"--clobber")
     url=f"https://github.com/{repo}/releases/download/{tag}/{asset}"
     root["download_url"]=base+"/v1/artifacts/"+d
     raw=json.dumps(m,indent=2).encode()+b"\n"
@@ -36,8 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
     put("artifact:"+d,t/"url")
     put("manifest:"+md,t/"manifest.json")
     import urllib.request
-    with urllib.request.urlopen(base+"/v1/catalog",timeout=30) as response:
-        c=json.load(response)
+    c=json.loads(subprocess.check_output(["npx","wrangler","kv","key","get","catalog","--binding","HUB","--remote","--text"],text=True))
     entry={k:i[k] for k in ("id","name","version","distribution","architecture","description","tags")}
     entry.update(manifest_sha256=md,manifest_url=base+"/v1/manifests/"+md)
     c["images"]=[x for x in c["images"] if (x["id"],x["architecture"])!=(i["id"],i["architecture"])]+[entry]
