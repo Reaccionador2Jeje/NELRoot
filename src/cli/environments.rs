@@ -67,6 +67,8 @@ pub(super) enum Action {
     },
     /// Copy a stopped environment to a new name.
     Clone { name: String, new_name: String },
+    /// List processes visible inside a new guest PID namespace.
+    Processes { name: String },
     /// Export the guest filesystem to a new tar archive.
     Export { name: String, output: PathBuf },
 
@@ -260,6 +262,10 @@ pub(super) fn run(action: Action) -> Result<()> {
         Action::Doctor { name } => launch(&open(&base, &name)?.0, &[
             "/bin/sh".into(), "-c".into(),
             "id; cat /etc/os-release; cat /etc/resolv.conf; ulimit -a; cat /proc/net/route".into(),
+        ]),
+        Action::Processes { name } => launch(&open(&base, &name)?.0, &[
+            "/bin/sh".into(), "-c".into(),
+            "for p in /proc/[0-9]*; do [ -r \"$p/comm\" ] || continue; printf '%s ' \"${p##*/}\"; cat \"$p/comm\"; done".into(),
         ]),
         Action::Stats { name } => launch(&open(&base, &name)?.0, &[
             "/bin/sh".into(), "-c".into(),
