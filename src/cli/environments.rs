@@ -31,6 +31,21 @@ pub(super) enum Action {
     List,
     /// Print the image, Hub and writable filesystem path.
     Info { name: String },
+    /// Update packages using the guest package manager.
+    Update { name: String },
+    /// Install packages using the guest package manager.
+    Install {
+        name: String,
+        #[arg(required = true)]
+        packages: Vec<String>,
+    },
+    /// Inspect guest networking and resource limits.
+    Doctor { name: String },
+    /// Display guest filesystem and memory statistics.
+    Stats { name: String },
+    /// Rename a stopped environment.
+    Rename { name: String, new_name: String },
+
 }
 
 fn valid(s: &str) -> bool {
@@ -126,6 +141,55 @@ fn launch(root: &Path, args: &[String]) -> Result<()> {
 fn launch(_: &Path, _: &[String]) -> Result<()> {
     Err("Native environment execution requires Linux user namespaces. Android execution is unsupported.".into())
 }
+const PACKAGE_SCRIPT: &str = r#"
+mode=$1
+shift
+if command -v apt-get >/dev/null; then
+    apt-get update || exit
+    if [ "$mode" = update ]; then exec apt-get upgrade -y; fi
+    exec apt-get install -y -- "$@"
+elif command -v apk >/dev/null; then
+    if [ "$mode" = update ]; then exec apk upgrade; fi
+    exec apk add -- "$@"
+elif command -v pacman >/dev/null; then
+    if [ "$mode" = update ]; then exec pacman -Syu --noconfirm; fi
+    exec pacman -Syu --noconfirm -- "$@"
+elif command -v dnf >/dev/null; then
+    if [ "$mode" = update ]; then exec dnf upgrade -y; fi
+    exec dnf install -y -- "$@"
+elif command -v xbps-install >/dev/null; then
+    if [ "$mode" = update ]; then exec xbps-install -Suy; fi
+    exec xbps-install -Sy -- "$@"
+elif command -v zypper >/dev/null; then
+    if [ "$mode" = update ]; then exec zypper --non-interactive update; fi
+    exec zypper --non-interactive install -- "$@"
+elif command -v emerge >/dev/null; then
+    if [ "$mode" = update ]; then
+        emerge --sync || exit
+        exec emerge --update --deep @world
+    fi
+    exec emerge --oneshot -- "$@"
+else
+    echo "Unsupported package manager" >&2
+    exit 1
+fi
+"#;
+
+fn packages(root: &Path, mode: &str, names: &[String]) -> Result<()> {
+    if names.iter().any(|n| n.is_empty() || n.starts_with('-')) {
+        return Err("invalid package name".into());
+    }
+    let mut args = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        PACKAGE_SCRIPT.into(),
+        "nelroot".into(),
+        mode.into(),
+    ];
+    args.extend_from_slice(names);
+    launch(root, &args)
+}
+
 pub(super) fn run(action: Action) -> Result<()> {
     let base = config::data_dir().join("environments");
     match action{
@@ -140,6 +204,27 @@ pub(super) fn run(action: Action) -> Result<()> {
  Action::Info{name}=>{let(root,origin)=open(&base,&name)?;let mut lines=origin.lines();println!("Name: {name}\nImage: {}\nHub: {}\nRoot: {}",lines.next().unwrap_or_default(),lines.next().unwrap_or_default(),root.display());Ok(())}
  Action::Shell{name}=>launch(&open(&base,&name)?.0,&["/bin/sh".into(),"-c".into(),"cd /root || cd /; if [ -x /bin/bash ]; then exec /bin/bash -i; fi; exec /bin/sh -i".into()]),
  Action::Exec{name,command}=>launch(&open(&base,&name)?.0,&command),
+        Action::Update { name } => packages(&open(&base, &name)?.0, "update", &[]),
+        Action::Install { name, packages: names } => packages(&open(&base, &name)?.0, "install", &names),
+        Action::Doctor { name } => launch(&open(&base, &name)?.0, &[
+            "/bin/sh".into(), "-c".into(),
+            "id; cat /etc/os-release; cat /etc/resolv.conf; ulimit -a; cat /proc/net/route".into(),
+        ]),
+        Action::Stats { name } => launch(&open(&base, &name)?.0, &[
+            "/bin/sh".into(), "-c".into(),
+            "df -h /; cat /proc/meminfo; ulimit -a".into(),
+        ]),
+        Action::Rename { name, new_name } => {
+            open(&base, &name)?;
+            let source = location(&base, &name)?;
+            let destination = location(&base, &new_name)?;
+            if destination.exists() {
+                return Err("destination already exists".into());
+            }
+            fs::rename(source, destination)?;
+            println!("Renamed {name} to {new_name}");
+            Ok(())
+        },
  }
 }
 #[cfg(test)]
