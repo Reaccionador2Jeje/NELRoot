@@ -56,6 +56,14 @@ pub(super) enum Action {
         name: String,
         #[arg(long, value_parser = ["host", "isolated"])]
         network: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(128..=65536))]
+        memory_mb: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        cpu_seconds: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(64..=65536))]
+        open_files: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=65536))]
+        file_mb: Option<u64>,
     },
     /// Copy a stopped environment to a new name.
     Clone { name: String, new_name: String },
@@ -138,6 +146,19 @@ fn open(base: &Path, name: &str) -> Result<(PathBuf, String)> {
 fn launch(root: &Path, args: &[String]) -> Result<()> {
     use std::os::unix::process::ExitStatusExt;
     if let Some(dir) = root.parent().and_then(Path::parent) {
+        for (file, key) in [
+            ("memory_mb", "NELROOT_ENV_MEMORY_MB"),
+            ("cpu_seconds", "NELROOT_ENV_CPU_SECONDS"),
+            ("open_files", "NELROOT_ENV_OPEN_FILES"),
+            ("file_mb", "NELROOT_ENV_FILE_MB"),
+        ] {
+            let path = dir.join(file);
+            if path.exists() {
+                let value = fs::read_to_string(path)?;
+                let number = value.trim().parse::<u64>()?;
+                unsafe { env::set_var(key, number.to_string()) };
+            }
+        }
         let path = dir.join("network");
         if path.exists() {
             let network = fs::read_to_string(path)?;
@@ -253,9 +274,27 @@ pub(super) fn run(action: Action) -> Result<()> {
             println!("Removed {name}");
             Ok(())
         },
-        Action::Config { name, network } => {
+        Action::Config { name, network, memory_mb, cpu_seconds, open_files, file_mb } => {
             open(&base, &name)?;
-            let path = location(&base, &name)?.join("network");
+            let dir = location(&base, &name)?;
+            for (key, value, default) in [
+                ("memory_mb", memory_mb, 4096),
+                ("cpu_seconds", cpu_seconds, 1800),
+                ("open_files", open_files, 4096),
+                ("file_mb", file_mb, 2048),
+            ] {
+                let path = dir.join(key);
+                if let Some(value) = value {
+                    use std::io::Write;
+                    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+                    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+                    file.write_all(value.to_string().as_bytes())?;
+                    fs::rename(temporary, &path)?;
+                }
+                let value = if path.exists() { fs::read_to_string(path)? } else { default.to_string() };
+                println!("{key}: {}", value.trim());
+            }
+            let path = dir.join("network");
             if let Some(value) = network {
                 let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
                 use std::io::Write;
