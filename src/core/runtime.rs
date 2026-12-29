@@ -1037,6 +1037,29 @@ pub fn run_environment(
     if mode & 0o700 != 0o700 {
         handle.set_permissions(std::fs::Permissions::from_mode((mode & 0o777) | 0o700))?;
     }
+    // Host networking needs the host resolver, not stale image DNS settings.
+    if std::env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("host") {
+        let etc = rootfs.join("etc");
+        if !std::fs::symlink_metadata(&etc)?.is_dir() {
+            return Err("unsafe guest /etc directory".into());
+        }
+        let resolver = std::fs::read("/etc/resolv.conf")?;
+        let destination = etc.join("resolv.conf");
+        let temporary = etc.join(format!(".nelroot-resolv-{}", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&temporary)?;
+        use std::io::Write;
+        let result = file
+            .write_all(&resolver)
+            .and_then(|_| std::fs::rename(&temporary, &destination));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result?;
+    }
     let vars = BTreeMap::from([
         ("HOME".into(), "/root".into()),
         (
