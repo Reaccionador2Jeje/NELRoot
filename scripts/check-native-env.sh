@@ -25,6 +25,9 @@ nelroot env exec "$name" /bin/sh -ec '
   elif command -v apk >/dev/null; then
     apk add --no-cache nano
   elif command -v pacman >/dev/null; then
+    install -d -m 700 /etc/pacman.d/gnupg
+    pacman-key --init
+    pacman-key --populate
     pacman -Syu --noconfirm nano
   elif command -v dnf >/dev/null; then
     dnf -y install nano
@@ -35,6 +38,9 @@ nelroot env exec "$name" /bin/sh -ec '
   elif command -v zypper >/dev/null; then
     zypper --non-interactive refresh
     zypper --non-interactive install nano
+  elif command -v emerge >/dev/null; then
+    emerge --sync
+    emerge --oneshot --jobs=2 app-editors/nano
   elif command -v yum >/dev/null; then
     yum -y install nano
   else
