@@ -25,7 +25,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y libtalloc-dev libarchive-dev build-essential pkg-config
           curl -fsSL https://codeload.github.com/proot-me/proot/tar.gz/25dc6a3134891f98a79f57ce1c2c1b23ff15cad1 | tar xz
-          make -C proot-*/src -j2 proot
+          make -C proot-*/src -j2 WITHOUT_PYTHON=1 proot
           export PATH="$(realpath proot-*/src):$PATH"
           export NELROOT_BACKEND=proot
           proot --version
