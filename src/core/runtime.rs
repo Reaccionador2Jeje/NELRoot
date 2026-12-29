@@ -572,14 +572,13 @@ fn delegated_range(path: &str, id: u32, username: &str) -> io::Result<u32> {
         if fields.len() != 3 || (fields[0] != username && fields[0] != numeric) {
             continue;
         }
-        if let (Ok(start), Ok(count)) = (fields[1].parse::<u32>(), fields[2].parse::<u32>()) {
-            if count >= 65535
-                && start > 0
-                && start.checked_add(65534).is_some()
-                && !(start..=start + 65534).contains(&id)
-            {
-                return Ok(start);
-            }
+        if let (Ok(start), Ok(count)) = (fields[1].parse::<u32>(), fields[2].parse::<u32>())
+            && count >= 65535
+            && start > 0
+            && start.checked_add(65534).is_some()
+            && !(start..=start + 65534).contains(&id)
+        {
+            return Ok(start);
         }
     }
     Err(io::Error::new(
