@@ -1074,7 +1074,12 @@ pub fn run_environment(
         arguments,
         Path::new("/"),
         &vars,
-        ResourceLimits::default(),
+        ResourceLimits {
+            address_space_bytes: 4 * 1024 * 1024 * 1024,
+            cpu_seconds: 1800,
+            max_open_files: 4096,
+            max_file_size_bytes: 2 * 1024 * 1024 * 1024,
+        },
         true,
     )?;
     // Hand the controlling terminal to the guest, including if it stopped on its first read.
