@@ -45,6 +45,17 @@ pub(super) enum Action {
     Stats { name: String },
     /// Rename a stopped environment.
     Rename { name: String, new_name: String },
+    /// Remove a stopped environment permanently.
+    Remove {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Display the current environment network configuration.
+    Config { name: String },
+    /// Export the guest filesystem to a new tar archive.
+    Export { name: String, output: PathBuf },
+
 
 }
 
@@ -214,6 +225,40 @@ pub(super) fn run(action: Action) -> Result<()> {
             "/bin/sh".into(), "-c".into(),
             "df -h /; cat /proc/meminfo; ulimit -a".into(),
         ]),
+        Action::Remove { name, yes } => {
+            if !yes {
+                return Err("close all guest sessions first, then pass --yes to permanently remove the environment".into());
+            }
+            open(&base, &name)?;
+            fs::remove_dir_all(location(&base, &name)?)?;
+            println!("Removed {name}");
+            Ok(())
+        },
+        Action::Config { name } => {
+            open(&base, &name)?;
+            println!("Network: {}", if env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("host") { "host" } else { "isolated" });
+            println!("Set NELROOT_ENV_NETWORK=host to enable shared networking.");
+            Ok(())
+        },
+        Action::Export { name, output } => {
+            use std::io::Write;
+            let (root, _) = open(&base, &name)?;
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
+            let result = Command::new("tar")
+                .args(["-C"])
+                .arg(root)
+                .args(["-cf", "-", "."])
+                .stdout(std::process::Stdio::from(file.try_clone()?))
+                .status();
+            if !matches!(result, Ok(status) if status.success()) {
+                drop(file);
+                fs::remove_file(&output)?;
+                return Err("export failed; partial archive removed".into());
+            }
+            file.flush()?;
+            println!("Exported {}", output.display());
+            Ok(())
+        },
         Action::Rename { name, new_name } => {
             open(&base, &name)?;
             let source = location(&base, &name)?;
