@@ -31,6 +31,48 @@ pub(super) enum Action {
     List,
     /// Print the image, Hub and writable filesystem path.
     Info { name: String },
+    /// Update packages using the guest package manager.
+    Update { name: String },
+    /// Install packages using the guest package manager.
+    Install {
+        name: String,
+        #[arg(required = true)]
+        packages: Vec<String>,
+    },
+    /// Inspect guest networking and resource limits.
+    Doctor { name: String },
+    /// Display guest filesystem and memory statistics.
+    Stats { name: String },
+    /// Rename a stopped environment.
+    Rename { name: String, new_name: String },
+    /// Remove a stopped environment permanently.
+    Remove {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Display the current environment network configuration.
+    Config {
+        name: String,
+        #[arg(long, value_parser = ["host", "isolated"])]
+        network: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(128..=65536))]
+        memory_mb: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        cpu_seconds: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(64..=65536))]
+        open_files: Option<u64>,
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=65536))]
+        file_mb: Option<u64>,
+    },
+    /// Copy a stopped environment to a new name.
+    Clone { name: String, new_name: String },
+    /// List processes visible inside a new guest PID namespace.
+    Processes { name: String },
+    /// Export the guest filesystem to a new tar archive.
+    Export { name: String, output: PathBuf },
+
+
 }
 
 fn valid(s: &str) -> bool {
@@ -105,6 +147,32 @@ fn open(base: &Path, name: &str) -> Result<(PathBuf, String)> {
 #[cfg(target_os = "linux")]
 fn launch(root: &Path, args: &[String]) -> Result<()> {
     use std::os::unix::process::ExitStatusExt;
+    if let Some(dir) = root.parent().and_then(Path::parent) {
+        for (file, key) in [
+            ("memory_mb", "NELROOT_ENV_MEMORY_MB"),
+            ("cpu_seconds", "NELROOT_ENV_CPU_SECONDS"),
+            ("open_files", "NELROOT_ENV_OPEN_FILES"),
+            ("file_mb", "NELROOT_ENV_FILE_MB"),
+        ] {
+            let path = dir.join(file);
+            if path.exists() {
+                let value = fs::read_to_string(path)?;
+                let number = value.trim().parse::<u64>()?;
+                unsafe { env::set_var(key, number.to_string()) };
+            }
+        }
+        let path = dir.join("network");
+        if path.exists() {
+            let network = fs::read_to_string(path)?;
+            match network.trim() {
+                "host" | "isolated" => {
+                    // This CLI process launches only one environment.
+                    unsafe { env::set_var("NELROOT_ENV_NETWORK", network.trim()) };
+                }
+                _ => return Err("invalid saved network configuration".into()),
+            }
+        }
+    }
     let cmd = args.first().ok_or("missing command")?;
     let status=if cmd.starts_with('/') {
  nelroot::core::runtime::run_environment(root,cmd,&args[1..])
@@ -126,6 +194,55 @@ fn launch(root: &Path, args: &[String]) -> Result<()> {
 fn launch(_: &Path, _: &[String]) -> Result<()> {
     Err("Native environment execution requires Linux user namespaces. Android execution is unsupported.".into())
 }
+const PACKAGE_SCRIPT: &str = r#"
+mode=$1
+shift
+if command -v apt-get >/dev/null; then
+    apt-get update || exit
+    if [ "$mode" = update ]; then exec apt-get upgrade -y; fi
+    exec apt-get install -y -- "$@"
+elif command -v apk >/dev/null; then
+    if [ "$mode" = update ]; then exec apk upgrade; fi
+    exec apk add -- "$@"
+elif command -v pacman >/dev/null; then
+    if [ "$mode" = update ]; then exec pacman -Syu --noconfirm; fi
+    exec pacman -Syu --noconfirm -- "$@"
+elif command -v dnf >/dev/null; then
+    if [ "$mode" = update ]; then exec dnf upgrade -y; fi
+    exec dnf install -y -- "$@"
+elif command -v xbps-install >/dev/null; then
+    if [ "$mode" = update ]; then exec xbps-install -Suy; fi
+    exec xbps-install -Sy -- "$@"
+elif command -v zypper >/dev/null; then
+    if [ "$mode" = update ]; then exec zypper --non-interactive update; fi
+    exec zypper --non-interactive install -- "$@"
+elif command -v emerge >/dev/null; then
+    if [ "$mode" = update ]; then
+        emerge --sync || exit
+        exec emerge --update --deep @world
+    fi
+    exec emerge --oneshot -- "$@"
+else
+    echo "Unsupported package manager" >&2
+    exit 1
+fi
+"#;
+
+fn packages(root: &Path, mode: &str, names: &[String]) -> Result<()> {
+    if names.iter().any(|n| n.is_empty() || n.starts_with('-')) {
+        return Err("invalid package name".into());
+    }
+    let mut args = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        PACKAGE_SCRIPT.into(),
+        "nelroot".into(),
+        mode.into(),
+    ];
+    args.extend_from_slice(names);
+    launch(root, &args)
+}
+
 pub(super) fn run(action: Action) -> Result<()> {
     let base = config::data_dir().join("environments");
     match action{
@@ -140,6 +257,112 @@ pub(super) fn run(action: Action) -> Result<()> {
  Action::Info{name}=>{let(root,origin)=open(&base,&name)?;let mut lines=origin.lines();println!("Name: {name}\nImage: {}\nHub: {}\nRoot: {}",lines.next().unwrap_or_default(),lines.next().unwrap_or_default(),root.display());Ok(())}
  Action::Shell{name}=>launch(&open(&base,&name)?.0,&["/bin/sh".into(),"-c".into(),"cd /root || cd /; if [ -x /bin/bash ]; then exec /bin/bash -i; fi; exec /bin/sh -i".into()]),
  Action::Exec{name,command}=>launch(&open(&base,&name)?.0,&command),
+        Action::Update { name } => packages(&open(&base, &name)?.0, "update", &[]),
+        Action::Install { name, packages: names } => packages(&open(&base, &name)?.0, "install", &names),
+        Action::Doctor { name } => launch(&open(&base, &name)?.0, &[
+            "/bin/sh".into(), "-c".into(),
+            "id; cat /etc/os-release; cat /etc/resolv.conf; ulimit -a; cat /proc/net/route".into(),
+        ]),
+        Action::Processes { name } => launch(&open(&base, &name)?.0, &[
+            "/bin/sh".into(), "-c".into(),
+            "for p in /proc/[0-9]*; do [ -r \"$p/comm\" ] || continue; printf '%s ' \"${p##*/}\"; cat \"$p/comm\"; done".into(),
+        ]),
+        Action::Stats { name } => launch(&open(&base, &name)?.0, &[
+            "/bin/sh".into(), "-c".into(),
+            "df -h /; cat /proc/meminfo; ulimit -a".into(),
+        ]),
+        Action::Remove { name, yes } => {
+            if !yes {
+                return Err("close all guest sessions first, then pass --yes to permanently remove the environment".into());
+            }
+            open(&base, &name)?;
+            fs::remove_dir_all(location(&base, &name)?)?;
+            println!("Removed {name}");
+            Ok(())
+        },
+        Action::Config { name, network, memory_mb, cpu_seconds, open_files, file_mb } => {
+            open(&base, &name)?;
+            let dir = location(&base, &name)?;
+            for (key, value, default) in [
+                ("memory_mb", memory_mb, 4096),
+                ("cpu_seconds", cpu_seconds, 1800),
+                ("open_files", open_files, 4096),
+                ("file_mb", file_mb, 2048),
+            ] {
+                let path = dir.join(key);
+                if let Some(value) = value {
+                    use std::io::Write;
+                    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+                    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+                    file.write_all(value.to_string().as_bytes())?;
+                    fs::rename(temporary, &path)?;
+                }
+                let value = if path.exists() { fs::read_to_string(path)? } else { default.to_string() };
+                println!("{key}: {}", value.trim());
+            }
+            let path = dir.join("network");
+            if let Some(value) = network {
+                let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+                file.write_all(value.as_bytes())?;
+                fs::rename(temporary, &path)?;
+            }
+            let value = if path.exists() {
+                fs::read_to_string(path)?
+            } else {
+                env::var("NELROOT_ENV_NETWORK").unwrap_or_else(|_| "isolated".into())
+            };
+            println!("Network: {}", value.trim());
+            Ok(())
+        },
+        Action::Clone { name, new_name } => {
+            open(&base, &name)?;
+            let source = location(&base, &name)?;
+            let destination = location(&base, &new_name)?;
+            fs::DirBuilder::new().mode(0o700).create(&destination)?;
+            let status = Command::new("cp")
+                .arg("-a")
+                .arg(source.join("."))
+                .arg(&destination)
+                .status();
+            if !matches!(status, Ok(status) if status.success()) {
+                let _ = fs::remove_dir_all(&destination);
+                return Err("clone failed; check ownership and available disk space".into());
+            }
+            println!("Cloned {name} to {new_name}");
+            Ok(())
+        },
+        Action::Export { name, output } => {
+            use std::io::Write;
+            let (root, _) = open(&base, &name)?;
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
+            let result = Command::new("tar")
+                .args(["-C"])
+                .arg(root)
+                .args(["-cf", "-", "."])
+                .stdout(std::process::Stdio::from(file.try_clone()?))
+                .status();
+            if !matches!(result, Ok(status) if status.success()) {
+                drop(file);
+                fs::remove_file(&output)?;
+                return Err("export failed; partial archive removed".into());
+            }
+            file.flush()?;
+            println!("Exported {}", output.display());
+            Ok(())
+        },
+        Action::Rename { name, new_name } => {
+            open(&base, &name)?;
+            let source = location(&base, &name)?;
+            let destination = location(&base, &new_name)?;
+            if destination.exists() {
+                return Err("destination already exists".into());
+            }
+            fs::rename(source, destination)?;
+            println!("Renamed {name} to {new_name}");
+            Ok(())
+        },
  }
 }
 #[cfg(test)]
