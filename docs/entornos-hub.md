@@ -1,6 +1,6 @@
 # Entornos persistentes de NELRoot
 
-Requiere Linux, Bash, NELRoot con `image hub-pull` y un motor de ejecución. En Debian o Ubuntu instala `sudo apt install proot bubblewrap`. Por defecto se usa PRoot en x86_64 y Bubblewrap en ARM64 si está instalado. Para elegir el motor, ejecuta `NELROOT_BACKEND=bwrap nelroot-env shell trabajo` o usa `NELROOT_BACKEND=proot`. Bubblewrap requiere espacios de nombres de usuario habilitados. Ejecuta los entornos como usuario normal.
+Requiere Linux, Bash, NELRoot con `image hub-pull` y un motor de ejecución. En Debian o Ubuntu instala `sudo apt install proot bubblewrap`. Por defecto se usa PRoot. En Linux ARM64 usa PRoot 5.5.0. El paquete antiguo de Ubuntu 24.04 para ARM64 falló con señal 11. Bubblewrap es opcional. Para elegir el motor, ejecuta `NELROOT_BACKEND=bwrap nelroot-env shell trabajo` o usa `NELROOT_BACKEND=proot`. Bubblewrap requiere espacios de nombres de usuario habilitados. Ejecuta los entornos como usuario normal.
 
 Desde la raíz de este repositorio, en la rama `hub-images-20261229`, instala el comando.
 
