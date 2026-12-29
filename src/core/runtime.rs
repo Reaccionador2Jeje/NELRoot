@@ -559,6 +559,56 @@ pub fn configure_user_namespace_mappings(
     Ok(mapping)
 }
 
+// Use only ranges delegated to the invoking user by the host administrator.
+#[cfg(target_os = "linux")]
+fn delegated_range(path: &str, id: u32, username: &str) -> io::Result<u32> {
+    let numeric = id.to_string();
+    let data = std::fs::read_to_string(path)?;
+    for line in data.lines() {
+        let fields: Vec<_> = line.split(':').collect();
+        if fields.len() != 3 || (fields[0] != username && fields[0] != numeric) {
+            continue;
+        }
+        if let (Ok(start), Ok(count)) = (fields[1].parse::<u32>(), fields[2].parse::<u32>()) {
+            if count >= 65535 && start > 0 && start.checked_add(65534).is_some()
+                && !(start..=start + 65534).contains(&id) {
+                return Ok(start);
+            }
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied,
+        format!("NELRoot requires a delegated range of at least 65535 IDs in {path}")))
+}
+
+#[cfg(target_os = "linux")]
+fn configure_package_namespace(pid: libc::pid_t) -> io::Result<UserNamespaceMapping> {
+    let uid = unsafe { libc::geteuid() };
+    let gid = unsafe { libc::getegid() };
+    let passwd = std::fs::read_to_string("/etc/passwd")?;
+    let uid_text = uid.to_string();
+    let username = passwd.lines().find_map(|line| {
+        let fields: Vec<_> = line.split(':').collect();
+        (fields.len() >= 3 && fields[2] == uid_text).then(|| fields[0])
+    }).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "host user not found"))?;
+    let subuid = delegated_range("/etc/subuid", uid, username)?;
+    let subgid = delegated_range("/etc/subgid", gid, username)?;
+    for (helper, host, start) in [
+        ("/usr/bin/newuidmap", uid, subuid),
+        ("/usr/bin/newgidmap", gid, subgid),
+    ] {
+        let status = Command::new(helper)
+            .args([pid.to_string(), "0".into(), host.to_string(), "1".into(),
+                "1".into(), start.to_string(), "65535".into()])
+            .env_clear()
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                format!("{helper} failed: {status}; check uidmap and subordinate IDs")));
+        }
+    }
+    Ok(UserNamespaceMapping { host_uid: uid, host_gid: gid })
+}
+
 /// Create a private mount namespace after user-namespace mappings are installed.
 ///
 /// Call this inside the child after it has entered a user namespace and received
@@ -1363,6 +1413,10 @@ fn spawn_rootfs(
             if persistent {
                 // Do not let guest root regain namespace administration on exec.
                 for cap in 0..64 {
+                    // Keep only filesystem and credential capabilities required by package managers.
+                    if matches!(cap, 0 | 1 | 3 | 4 | 6 | 7) {
+                        continue;
+                    }
                     if libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) != 0
                         && *libc::__errno_location() != libc::EINVAL
                     {
@@ -1434,7 +1488,12 @@ fn spawn_rootfs(
         });
     }
 
-    if let Err(error) = configure_user_namespace_mappings(pid) {
+    let mapping_result = if persistent {
+        configure_package_namespace(pid)
+    } else {
+        configure_user_namespace_mappings(pid)
+    };
+    if let Err(error) = mapping_result {
         unsafe {
             libc::close(release_pipe[1]);
             libc::kill(pid, libc::SIGKILL);
