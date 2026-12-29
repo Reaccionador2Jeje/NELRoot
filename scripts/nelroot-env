@@ -34,11 +34,25 @@ if [[ "$action" == create ]]; then
  exit 0
 fi
 [[ -f "$NELROOT_HOME/origin" && -d "$root" ]] || die "unknown environment"
-command -v proot >/dev/null || die "install proot"
+
 if [[ "$action" == shell ]]; then
  set -- /bin/sh -c 'cd /root || cd /; if [ -x /bin/bash ]; then exec /bin/bash -i; fi; exec /bin/sh -i'
 fi
 (( $# )) || die "missing command"
+backend=${NELROOT_BACKEND:-auto}
+if [[ "$backend" == auto ]]; then
+ backend=proot
+ if [[ "$(uname -m)" == aarch64 ]] && command -v bwrap >/dev/null; then backend=bwrap; fi
+fi
+if [[ "$backend" == bwrap ]]; then
+ echo "Bubblewrap: changes persist in $root" >&2
+ exec bwrap --unshare-user --uid 0 --gid 0 --unshare-pid --unshare-ipc --unshare-uts \
+   --die-with-parent --bind "$root" / --dev /dev --proc /proc --chdir / \
+   --clearenv --setenv HOME /root --setenv USER root --setenv TERM "${TERM:-xterm}" \
+   --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -- "$@"
+fi
+[[ "$backend" == proot ]] || die "select proot or bwrap"
+command -v proot >/dev/null || die "install proot"
 echo "PRoot: trusted guests only. Changes persist in $root" >&2
 exec env -i PROOT_NO_SECCOMP=1 TERM="${TERM:-xterm}" HOME=/root USER=root LANG=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
  "$(command -v proot)" -0 -r "$root" -w / -b /dev/null -b /dev/urandom -b /etc/resolv.conf "$@"
