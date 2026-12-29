@@ -1,0 +1,37 @@
+name: Debian 13 native APT
+on:
+  push:
+    branches: [native-apt-ids]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test the native package shell
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y uidmap
+          cargo build --locked --bin nelroot
+          sudo install -m755 target/debug/nelroot /usr/bin/nelroot
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && grep -qx 1 /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+            sudo apparmor_parser -r packaging/debian/nelroot.apparmor
+          fi
+          grep "^$(id -un):" /etc/subuid
+          grep "^$(id -un):" /etc/subgid
+          nelroot env create debian atdev/debian-13
+          nelroot env shell debian --packages <<'GUEST'
+          set -e
+          cat /proc/self/uid_map /proc/self/gid_map /proc/self/setgroups
+          getent hosts deb.debian.org
+          apt-get update --error-on=any
+          apt-get install -y --no-install-recommends hello
+          exit
+          GUEST
+          nelroot env exec debian /usr/bin/hello

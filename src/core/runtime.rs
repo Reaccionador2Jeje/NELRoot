@@ -926,8 +926,88 @@ pub fn spawn_rootless_image_with_env(
         guest_cwd,
         environment,
         limits,
-        false,
+        RootMode::ReadOnly,
     )
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Copy, Clone, PartialEq)]
+enum RootMode {
+    ReadOnly,
+    Persistent,
+    Packages,
+}
+
+#[cfg(target_os = "linux")]
+fn subordinate_start(data: &str, user: &str, uid: u32) -> Option<u32> {
+    data.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let owner = fields.next()?;
+        let first = fields.next()?.parse::<u32>().ok()?;
+        let count = fields.next()?.parse::<u32>().ok()?;
+        (fields.next().is_none()
+            && (owner == user || owner.parse::<u32>() == Ok(uid))
+            && first > 0
+            && count >= 65535
+            && first.checked_add(65535).is_some())
+        .then_some(first)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn map_package_ids(pid: libc::pid_t) -> io::Result<()> {
+    let uid = unsafe { libc::geteuid() };
+    let gid = unsafe { libc::getegid() };
+    let passwd = std::fs::read_to_string("/etc/passwd")?;
+    let name = passwd
+        .lines()
+        .find_map(|l| {
+            let mut parts = l.split(':');
+            let user = parts.next()?;
+            (parts.nth(1)?.parse::<u32>().ok()? == uid).then_some(user)
+        })
+        .ok_or_else(|| io::Error::other("no local account for current UID"))?;
+    for (helper, file, id) in [
+        ("/usr/bin/newuidmap", "/etc/subuid", uid),
+        ("/usr/bin/newgidmap", "/etc/subgid", gid),
+    ] {
+        let ranges =
+            std::fs::read_to_string(file).map_err(|e| io::Error::other(format!("{file}: {e}")))?;
+        let start = subordinate_start(&ranges, name, uid).ok_or_else(|| {
+            io::Error::other(format!("no delegated 65535-ID range for {name} in {file}"))
+        })?;
+        let status = Command::new(helper)
+            .env_clear()
+            .args([
+                pid.to_string(),
+                "0".into(),
+                id.to_string(),
+                "1".into(),
+                "1".into(),
+                start.to_string(),
+                "65535".into(),
+            ])
+            .status()
+            .map_err(|e| io::Error::other(format!("{helper}: {e}; install uidmap")))?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "{helper} denied the delegated mapping"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn delegated_ranges_are_account_specific() {
+    let input = "other:100000:65536\nme:0:65536\nme:123:2\nme:231072:65536";
+    assert_eq!(subordinate_start(input, "me", 1000), Some(231072));
+    assert_eq!(subordinate_start(input, "absent", 1000), None);
+    assert_eq!(
+        subordinate_start("1000:100000:65536", "me", 1000),
+        Some(100000)
+    );
 }
 
 /// Run a trusted, user-owned environment. Keep imported image and service launches read-only.
@@ -936,6 +1016,16 @@ pub fn run_environment(
     rootfs: &Path,
     program: &str,
     arguments: &[String],
+) -> Result<ExitStatus, Box<dyn std::error::Error>> {
+    run_environment_mode(rootfs, program, arguments, false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn run_environment_mode(
+    rootfs: &Path,
+    program: &str,
+    arguments: &[String],
+    packages: bool,
 ) -> Result<ExitStatus, Box<dyn std::error::Error>> {
     use std::os::unix::fs::MetadataExt;
     let uid = unsafe { libc::geteuid() };
@@ -982,7 +1072,11 @@ pub fn run_environment(
         Path::new("/"),
         &vars,
         ResourceLimits::default(),
-        true,
+        if packages {
+            RootMode::Packages
+        } else {
+            RootMode::Persistent
+        },
     )?;
     // Hand the controlling terminal to the guest, including if it stopped on its first read.
     let fg = unsafe { libc::tcgetpgrp(0) };
@@ -1016,9 +1110,11 @@ fn spawn_rootfs(
     guest_cwd: &Path,
     environment: &BTreeMap<String, String>,
     limits: ResourceLimits,
-    persistent: bool,
+    mode: RootMode,
 ) -> Result<RootlessProcess, Box<dyn std::error::Error>> {
-    let host_net = persistent && std::env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("host");
+    let persistent = mode != RootMode::ReadOnly;
+    let host_net = mode == RootMode::Packages
+        || persistent && std::env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("host");
     // Some hosted CI/container environments deny CLONE_NEWNET even when
     // user, mount and PID namespaces are available. Keep strict isolation as
     // the default; allow an explicit opt-in for smoke tests that do not need
@@ -1363,6 +1459,10 @@ fn spawn_rootfs(
             if persistent {
                 // Do not let guest root regain namespace administration on exec.
                 for cap in 0..64 {
+                    // CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID only inside the mapped namespace.
+                    if mode == RootMode::Packages && matches!(cap, 0 | 1 | 3 | 4 | 6 | 7) {
+                        continue;
+                    }
                     if libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) != 0
                         && *libc::__errno_location() != libc::EINVAL
                     {
@@ -1434,7 +1534,12 @@ fn spawn_rootfs(
         });
     }
 
-    if let Err(error) = configure_user_namespace_mappings(pid) {
+    let mapped = if mode == RootMode::Packages {
+        map_package_ids(pid)
+    } else {
+        configure_user_namespace_mappings(pid).map(|_| ())
+    };
+    if let Err(error) = mapped {
         unsafe {
             libc::close(release_pipe[1]);
             libc::kill(pid, libc::SIGKILL);

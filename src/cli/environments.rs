@@ -20,7 +20,12 @@ pub(super) enum Action {
         hub: Option<String>,
     },
     /// Open Bash or sh in a persistent environment.
-    Shell { name: String },
+    Shell {
+        name: String,
+        /// Share host networking and use delegated UID/GID ranges for package managers.
+        #[arg(long)]
+        packages: bool,
+    },
     /// Execute a program inside an environment, preserving its exit code.
     Exec {
         name: String,
@@ -103,15 +108,15 @@ fn open(base: &Path, name: &str) -> Result<(PathBuf, String)> {
     Ok((root.canonicalize()?, origin))
 }
 #[cfg(target_os = "linux")]
-fn launch(root: &Path, args: &[String]) -> Result<()> {
+fn launch(root: &Path, args: &[String], packages: bool) -> Result<()> {
     use std::os::unix::process::ExitStatusExt;
     let cmd = args.first().ok_or("missing command")?;
     let status=if cmd.starts_with('/') {
- nelroot::core::runtime::run_environment(root,cmd,&args[1..])
+ nelroot::core::runtime::run_environment_mode(root,cmd,&args[1..],packages)
  }else{
  let mut argv=vec!["-c".into(),r#"exec "$@""#.into(),"nelroot".into()];
  argv.extend_from_slice(args);
- nelroot::core::runtime::run_environment(root,"/bin/sh",&argv)
+ nelroot::core::runtime::run_environment_mode(root,"/bin/sh",&argv,packages)
  }.map_err(|e|format!("native rootless launch failed: {e}. Check nelroot doctor and Linux user namespace permissions."))?;
     if !status.success() {
         std::process::exit(
@@ -123,24 +128,65 @@ fn launch(root: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 #[cfg(not(target_os = "linux"))]
-fn launch(_: &Path, _: &[String]) -> Result<()> {
+fn launch(_: &Path, _: &[String], _: bool) -> Result<()> {
     Err("Native environment execution requires Linux user namespaces. Android execution is unsupported.".into())
 }
 pub(super) fn run(action: Action) -> Result<()> {
     let base = config::data_dir().join("environments");
-    match action{
- Action::Create{name,image,hub}=>create(&base,&name,&image,hub),
- Action::List=>{
- if !base.try_exists()?{return Ok(())}
- let mut names=Vec::new();
- for item in fs::read_dir(&base)?{let name=item?.file_name().to_string_lossy().into_owned();if let Ok((_,origin))=open(&base,&name){names.push(format!("{name}\t{}",origin.lines().next().unwrap_or_default()))}}
- names.sort();for line in names{println!("{line}")}
- Ok(())
- }
- Action::Info{name}=>{let(root,origin)=open(&base,&name)?;let mut lines=origin.lines();println!("Name: {name}\nImage: {}\nHub: {}\nRoot: {}",lines.next().unwrap_or_default(),lines.next().unwrap_or_default(),root.display());Ok(())}
- Action::Shell{name}=>launch(&open(&base,&name)?.0,&["/bin/sh".into(),"-c".into(),"cd /root || cd /; if [ -x /bin/bash ]; then exec /bin/bash -i; fi; exec /bin/sh -i".into()]),
- Action::Exec{name,command}=>launch(&open(&base,&name)?.0,&command),
- }
+    match action {
+        Action::Create { name, image, hub } => create(&base, &name, &image, hub),
+        Action::List => {
+            if !base.try_exists()? {
+                return Ok(());
+            }
+            let mut names = Vec::new();
+            for item in fs::read_dir(&base)? {
+                let name = item?.file_name().to_string_lossy().into_owned();
+                if let Ok((_, origin)) = open(&base, &name) {
+                    names.push(format!(
+                        "{name}\t{}",
+                        origin.lines().next().unwrap_or_default()
+                    ))
+                }
+            }
+            names.sort();
+            for line in names {
+                println!("{line}")
+            }
+            Ok(())
+        }
+        Action::Info { name } => {
+            let (root, origin) = open(&base, &name)?;
+            let mut lines = origin.lines();
+            println!(
+                "Name: {name}\nImage: {}\nHub: {}\nRoot: {}",
+                lines.next().unwrap_or_default(),
+                lines.next().unwrap_or_default(),
+                root.display()
+            );
+            Ok(())
+        }
+        Action::Shell { name, packages } => {
+            let root = open(&base, &name)?.0;
+            let mut args = vec!["/bin/sh".into(), "-c".into()];
+            let script = r#"if [ "$1" = packages ] && [ ! -e /etc/resolv.conf ] && [ -n "$2" ]; then
+  mkdir -p /run/systemd/resolve || exit 1
+  printf '%s\n' "$2" > /etc/resolv.conf || exit 1
+fi
+cd /root || cd /
+if [ -x /bin/bash ]; then exec /bin/bash -i; fi
+exec /bin/sh -i"#;
+            args.push(script.into());
+            args.push("nelroot".into());
+            if packages {
+                eprintln!("Package mode uses delegated IDs and shares the host network.");
+                args.push("packages".into());
+                args.push(fs::read_to_string("/etc/resolv.conf")?);
+            }
+            launch(&root, &args, packages)
+        }
+        Action::Exec { name, command } => launch(&open(&base, &name)?.0, &command, false),
+    }
 }
 #[cfg(test)]
 mod tests {
