@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod environments;
+
 use clap::{Parser, Subcommand};
 
 use crate::ui;
@@ -66,6 +69,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Create and open persistent Linux environments from NELRoot Hub.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[command(subcommand)]
+    Env(environments::Action),
     /// Display NELRoot and host information.
     Info,
     /// Inspect host capabilities and platform limitations.
@@ -499,6 +506,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     match cli.command {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        Commands::Env(action) => environments::run(action)?,
         Commands::Info => {
             ui::banner("Independent Linux execution & virtualization engine");
             ui::key("Version", env!("CARGO_PKG_VERSION"));

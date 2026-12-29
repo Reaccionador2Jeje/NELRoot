@@ -3,6 +3,7 @@ Version: @VERSION@
 Section: utils
 Priority: optional
 Architecture: @ARCH@
+Depends: libc6 (>= 2.39), libgcc-s1, proot | bubblewrap
 Maintainer: AtDev
 Description: Independent Linux execution and virtualization engine
  NELRoot is an independent systems project. The current CLI manages

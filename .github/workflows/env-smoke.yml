@@ -1,0 +1,29 @@
+name: NELRoot env fresh installation
+on:
+  pull_request:
+    paths: ['src/cli.rs','src/cli/environments.rs','packaging/debian/control.in','.github/workflows/env-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install CLI and test persistent shell
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin nelroot
+          bash packaging/build-deb.sh 0.1.3+env1 x86_64-unknown-linux-gnu target/debug/nelroot dist
+          sudo apt-get update -qq
+          sudo apt-get install -y ./dist/nelroot_0.1.3+env1_amd64.deb proot
+          export NELROOT_HOME="$RUNNER_TEMP/clean"
+          nelroot env create demo atdev/debian-13
+          nelroot env exec demo /bin/sh -c 'echo ok > /root/state'
+          if nelroot env create demo atdev/debian-13; then exit 1; fi
+          nelroot env list | grep demo
+          nelroot env info demo | grep atdev/debian-13
+          nelroot env exec demo /bin/cat /root/state | grep -Fx ok
+          printf 'echo SHELL-OK; exit\n' | nelroot env shell demo | grep -Fx SHELL-OK
