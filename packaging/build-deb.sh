@@ -26,6 +26,7 @@ trap 'rm -rf "$ROOT"' EXIT
 mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/bin" "$ROOT/usr/share/doc/nelroot"
 install -m 0755 "$BINARY" "$ROOT/usr/bin/nelroot"
 install -m 0644 README.md LICENSE "$ROOT/usr/share/doc/nelroot/"
+install -m 0644 packaging/debian/nelroot.apparmor docs/entornos-hub.md "$ROOT/usr/share/doc/nelroot/"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@ARCH@/$DEB_ARCH/g" \
   packaging/debian/control.in > "$ROOT/DEBIAN/control"
 mkdir -p "$OUTPUT_DIR"

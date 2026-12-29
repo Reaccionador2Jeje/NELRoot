@@ -919,12 +919,113 @@ pub fn spawn_rootless_image_with_env(
             .ok_or("registered image has no root filesystem path")?,
     ))?;
 
+    spawn_rootfs(
+        &rootfs,
+        program,
+        arguments,
+        guest_cwd,
+        environment,
+        limits,
+        false,
+    )
+}
+
+/// Run a trusted, user-owned environment. Keep imported image and service launches read-only.
+#[cfg(target_os = "linux")]
+pub fn run_environment(
+    rootfs: &Path,
+    program: &str,
+    arguments: &[String],
+) -> Result<ExitStatus, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = unsafe { libc::geteuid() };
+    let meta = std::fs::symlink_metadata(rootfs)?;
+    if !meta.is_dir() || meta.uid() != uid || uid == 0 {
+        return Err("expected a private root owned by the unprivileged caller".into());
+    }
+    for name in ["tmp", "run", "proc", "dev"] {
+        let path = rootfs.join(name);
+        if !path.try_exists()? {
+            std::fs::create_dir(&path)?;
+        }
+        if !std::fs::symlink_metadata(path)?.is_dir() {
+            return Err(format!("unsafe mount target /{name}").into());
+        }
+    }
+    // Some enterprise images ship /root as 0550. Only make the guest
+    // owner's home writable, using a directory fd that cannot follow links.
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let home = rootfs.join("root");
+    if !home.try_exists()? {
+        std::fs::create_dir(&home)?;
+    }
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(home)?;
+    let mode = handle.metadata()?.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        handle.set_permissions(std::fs::Permissions::from_mode((mode & 0o777) | 0o700))?;
+    }
+    let vars = BTreeMap::from([
+        ("HOME".into(), "/root".into()),
+        (
+            "TERM".into(),
+            std::env::var("TERM").unwrap_or_else(|_| "xterm".into()),
+        ),
+        ("LANG".into(), "C".into()),
+    ]);
+    let mut guest = spawn_rootfs(
+        rootfs,
+        program,
+        arguments,
+        Path::new("/"),
+        &vars,
+        ResourceLimits::default(),
+        true,
+    )?;
+    // Hand the controlling terminal to the guest, including if it stopped on its first read.
+    let fg = unsafe { libc::tcgetpgrp(0) };
+    let switched =
+        fg > 0 && fg == unsafe { libc::getpgrp() } && unsafe { libc::tcsetpgrp(0, guest.pid) } == 0;
+    if switched {
+        unsafe {
+            libc::kill(-guest.pid, libc::SIGCONT);
+        }
+    }
+    let status = guest.wait();
+    if switched {
+        unsafe {
+            let mut mask = std::mem::zeroed();
+            let mut old = std::mem::zeroed();
+            libc::sigemptyset(&mut mask);
+            libc::sigaddset(&mut mask, libc::SIGTTOU);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &mask, &mut old);
+            libc::tcsetpgrp(0, fg);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+        }
+    }
+    Ok(status?)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_rootfs(
+    rootfs: &Path,
+    program: &str,
+    arguments: &[String],
+    guest_cwd: &Path,
+    environment: &BTreeMap<String, String>,
+    limits: ResourceLimits,
+    persistent: bool,
+) -> Result<RootlessProcess, Box<dyn std::error::Error>> {
+    let host_net = persistent && std::env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("host");
     // Some hosted CI/container environments deny CLONE_NEWNET even when
     // user, mount and PID namespaces are available. Keep strict isolation as
     // the default; allow an explicit opt-in for smoke tests that do not need
     // networking. In that mode the guest shares the host network namespace.
-    let allow_shared_network = std::env::var("NELROOT_ALLOW_SHARED_NETWORK")
-        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+    let allow_shared_network = !persistent
+        && std::env::var("NELROOT_ALLOW_SHARED_NETWORK")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
     if allow_shared_network {
         eprintln!(
             "NELRoot: shared-network fallback is enabled; guest networking may not be isolated"
@@ -942,7 +1043,7 @@ pub fn spawn_rootless_image_with_env(
     );
     let target = runtime_root.join(unique);
     std::fs::create_dir(&target)?;
-    if let Err(error) = validate_rootless_launch(&rootfs, &target, program, guest_cwd) {
+    if let Err(error) = validate_rootless_launch(rootfs, &target, program, guest_cwd) {
         let _ = std::fs::remove_dir(&target);
         return Err(error.into());
     }
@@ -1071,7 +1172,7 @@ pub fn spawn_rootless_image_with_env(
             // Prefer a private network namespace. Only fall back to the
             // host network when the caller explicitly opted in and the host
             // denied namespace creation with EPERM.
-            if libc::unshare(libc::CLONE_NEWNET) != 0 {
+            if !host_net && libc::unshare(libc::CLONE_NEWNET) != 0 {
                 let errno = *libc::__errno_location();
                 if !(allow_shared_network && errno == libc::EPERM) {
                     rootless_child_fail(error_pipe[1], 13);
@@ -1172,13 +1273,53 @@ pub fn spawn_rootless_image_with_env(
                 rootless_child_fail(error_pipe[1], 17);
             }
 
-            if libc::mount(
-                c"tmpfs".as_ptr(),
-                c"tmp".as_ptr(),
-                c"tmpfs".as_ptr(),
-                (libc::MS_NOSUID | libc::MS_NODEV) as libc::c_ulong,
-                c"mode=1777,size=16m".as_ptr().cast::<libc::c_void>(),
-            ) != 0
+            if persistent {
+                for (src, dst) in [
+                    (c"/dev/null", c"dev/null"),
+                    (c"/dev/zero", c"dev/zero"),
+                    (c"/dev/urandom", c"dev/urandom"),
+                    (c"/dev/random", c"dev/random"),
+                    (c"/dev/tty", c"dev/tty"),
+                ] {
+                    let fd = libc::open(
+                        dst.as_ptr(),
+                        libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY,
+                        0o600 as libc::mode_t,
+                    );
+                    if fd < 0 {
+                        rootless_child_fail(error_pipe[1], 19);
+                    }
+                    libc::close(fd);
+                    if libc::mount(
+                        src.as_ptr(),
+                        dst.as_ptr(),
+                        std::ptr::null(),
+                        libc::MS_BIND as libc::c_ulong,
+                        std::ptr::null(),
+                    ) != 0
+                    {
+                        rootless_child_fail(error_pipe[1], 19);
+                    }
+                }
+                for (src, dst) in [
+                    (c"/proc/self/fd", c"dev/fd"),
+                    (c"/proc/self/fd/0", c"dev/stdin"),
+                    (c"/proc/self/fd/1", c"dev/stdout"),
+                    (c"/proc/self/fd/2", c"dev/stderr"),
+                ] {
+                    if libc::symlink(src.as_ptr(), dst.as_ptr()) != 0 {
+                        rootless_child_fail(error_pipe[1], 19);
+                    }
+                }
+            }
+            if !persistent
+                && libc::mount(
+                    c"tmpfs".as_ptr(),
+                    c"tmp".as_ptr(),
+                    c"tmpfs".as_ptr(),
+                    (libc::MS_NOSUID | libc::MS_NODEV) as libc::c_ulong,
+                    c"mode=1777,size=16m".as_ptr().cast::<libc::c_void>(),
+                ) != 0
             {
                 rootless_child_fail(error_pipe[1], 9);
             }
@@ -1193,7 +1334,7 @@ pub fn spawn_rootless_image_with_env(
                 std::ptr::null(),
                 (libc::MS_BIND
                     | libc::MS_REMOUNT
-                    | libc::MS_RDONLY
+                    | (if persistent { 0 } else { libc::MS_RDONLY })
                     | libc::MS_NOSUID
                     | libc::MS_NODEV) as libc::c_ulong,
                 std::ptr::null(),
@@ -1218,6 +1359,25 @@ pub fn spawn_rootless_image_with_env(
             }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 rootless_child_fail(error_pipe[1], 11);
+            }
+            if persistent {
+                // Do not let guest root regain namespace administration on exec.
+                for cap in 0..64 {
+                    if libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) != 0
+                        && *libc::__errno_location() != libc::EINVAL
+                    {
+                        rootless_child_fail(error_pipe[1], 20);
+                    }
+                }
+                if libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) != 0
+                {
+                    rootless_child_fail(error_pipe[1], 21);
+                }
             }
             // Aplicar límites configurables al proceso invitado.
             let resource_limits = [
@@ -1345,6 +1505,10 @@ pub fn spawn_rootless_image_with_env(
             15 => "start guest init process",
             16 => "mount guest /proc",
             17 => "mount private guest /dev",
+            18 => "apply resource limits",
+            19 => "populate private /dev",
+            20 => "drop guest capabilities",
+            21 => "close inherited descriptors",
             _ => "configure guest process",
         };
         let source = io::Error::from_raw_os_error(failure.errno);

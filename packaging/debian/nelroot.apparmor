@@ -1,0 +1,5 @@
+abi <abi/4.0>,
+include <tunables/global>
+profile nelroot /usr/bin/nelroot flags=(unconfined) {
+  userns,
+}

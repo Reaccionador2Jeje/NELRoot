@@ -2,7 +2,7 @@ use clap::Subcommand;
 use nelroot::core::config;
 use std::{
     env, fs,
-    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -102,85 +102,29 @@ fn open(base: &Path, name: &str) -> Result<(PathBuf, String)> {
     }
     Ok((root.canonicalize()?, origin))
 }
+#[cfg(target_os = "linux")]
 fn launch(root: &Path, args: &[String]) -> Result<()> {
-    let term = env::var("TERM").unwrap_or_else(|_| "xterm".into());
-    let path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-    let backend = env::var("NELROOT_BACKEND").unwrap_or_else(|_| "proot".into());
-    let mut cmd = match backend.as_str() {
-        "auto" | "proot" => {
-            eprintln!(
-                "PRoot: use trusted guests only. Changes persist in {}",
-                root.display()
-            );
-            let mut cmd = Command::new("proot");
-            cmd.args(["-0", "-r"]).arg(root).args([
-                "-w",
-                "/",
-                "-b",
-                "/dev/null",
-                "-b",
-                "/dev/urandom",
-            ]);
-            if Path::new("/etc/resolv.conf").is_file() {
-                cmd.args(["-b", "/etc/resolv.conf"]);
-            }
-            cmd.env_clear()
-                .env("PROOT_NO_SECCOMP", "1")
-                .env("TERM", &term)
-                .env("HOME", "/root")
-                .env("USER", "root")
-                .env("LANG", "C")
-                .env("PATH", path);
-            cmd
-        }
-        "bwrap" => {
-            let mut cmd = Command::new("bwrap");
-            cmd.args([
-                "--unshare-user",
-                "--uid",
-                "0",
-                "--gid",
-                "0",
-                "--unshare-pid",
-                "--unshare-ipc",
-                "--unshare-uts",
-                "--die-with-parent",
-                "--bind",
-            ])
-            .arg(root)
-            .args([
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--chdir",
-                "/",
-                "--clearenv",
-                "--setenv",
-                "HOME",
-                "/root",
-                "--setenv",
-                "USER",
-                "root",
-                "--setenv",
-                "TERM",
-                &term,
-                "--setenv",
-                "PATH",
-                path,
-                "--",
-            ]);
-            cmd
-        }
-        _ => return Err("NELROOT_BACKEND must be proot or bwrap".into()),
-    };
-    let error = cmd.args(args).exec();
-    Err(format!(
-        "cannot start {}: {error}. Install proot or bubblewrap on the host.",
-        cmd.get_program().to_string_lossy()
-    )
-    .into())
+    use std::os::unix::process::ExitStatusExt;
+    let cmd = args.first().ok_or("missing command")?;
+    let status=if cmd.starts_with('/') {
+ nelroot::core::runtime::run_environment(root,cmd,&args[1..])
+ }else{
+ let mut argv=vec!["-c".into(),r#"exec "$@""#.into(),"nelroot".into()];
+ argv.extend_from_slice(args);
+ nelroot::core::runtime::run_environment(root,"/bin/sh",&argv)
+ }.map_err(|e|format!("native rootless launch failed: {e}. Check nelroot doctor and Linux user namespace permissions."))?;
+    if !status.success() {
+        std::process::exit(
+            status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+        )
+    }
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+fn launch(_: &Path, _: &[String]) -> Result<()> {
+    Err("Native environment execution requires Linux user namespaces. Android execution is unsupported.".into())
 }
 pub(super) fn run(action: Action) -> Result<()> {
     let base = config::data_dir().join("environments");
