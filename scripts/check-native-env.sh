@@ -15,6 +15,8 @@ nelroot env exec "$name" /bin/sh -ec '
   read x < /tmp/state; test "$x" = tmp-ok
 '
 printf 'read x < /root/state; echo "$x"; exit\n' | timeout 20 nelroot env shell "$name" | grep -F native-ok
+# Package downloads explicitly opt into the host network; offline smoke tests above remain isolated.
+export NELROOT_ENV_NETWORK=host
 nelroot env exec "$name" /bin/sh -ec '
   export DEBIAN_FRONTEND=noninteractive
   if command -v apt-get >/dev/null; then
