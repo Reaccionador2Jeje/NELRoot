@@ -1044,6 +1044,25 @@ pub fn run_environment(
             return Err("unsafe guest /etc directory".into());
         }
         let resolver = std::fs::read("/etc/resolv.conf")?;
+        // Prefer upstream DNS when systemd-resolved publishes a usable list.
+        let resolver = if String::from_utf8_lossy(&resolver)
+            .lines()
+            .any(|line| line.trim() == "nameserver 127.0.0.53")
+        {
+            std::fs::read("/run/systemd/resolve/resolv.conf")
+                .ok()
+                .filter(|data| {
+                    String::from_utf8_lossy(data).lines().any(|line| {
+                        line.split_whitespace()
+                            .nth(1)
+                            .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+                            .is_some_and(|ip| line.starts_with("nameserver ") && !ip.is_loopback())
+                    })
+                })
+                .unwrap_or(resolver)
+        } else {
+            resolver
+        };
         let destination = etc.join("resolv.conf");
         let temporary = etc.join(format!(".nelroot-resolv-{}", std::process::id()));
         let mut file = std::fs::OpenOptions::new()
@@ -1068,6 +1087,19 @@ pub fn run_environment(
         ),
         ("LANG".into(), "C".into()),
     ]);
+    fn limit(key: &str, default: u64, min: u64, max: u64) -> Result<u64, Box<dyn std::error::Error>> {
+        match std::env::var(key) {
+            Ok(value) => {
+                let number = value.parse::<u64>()?;
+                if !(min..=max).contains(&number) {
+                    return Err(format!("{key} must be between {min} and {max}").into());
+                }
+                Ok(number)
+            }
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            Err(error) => Err(error.into()),
+        }
+    }
     let mut guest = spawn_rootfs(
         rootfs,
         program,
@@ -1075,10 +1107,10 @@ pub fn run_environment(
         Path::new("/"),
         &vars,
         ResourceLimits {
-            address_space_bytes: 4 * 1024 * 1024 * 1024,
-            cpu_seconds: 1800,
-            max_open_files: 4096,
-            max_file_size_bytes: 2 * 1024 * 1024 * 1024,
+            address_space_bytes: limit("NELROOT_ENV_MEMORY_MB", 4096, 128, 65536)? * 1024 * 1024,
+            cpu_seconds: limit("NELROOT_ENV_CPU_SECONDS", 1800, 1, 86400)?,
+            max_open_files: limit("NELROOT_ENV_OPEN_FILES", 4096, 64, 65536)?,
+            max_file_size_bytes: limit("NELROOT_ENV_FILE_MB", 2048, 1, 65536)? * 1024 * 1024,
         },
         true,
     )?;
