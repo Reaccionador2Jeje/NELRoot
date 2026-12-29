@@ -1,0 +1,58 @@
+name: Publish pinned Linux Containers rootfs
+on:
+  push:
+    branches: [hub-images-20261229]
+    paths: [.github/workflows/hub-20261229.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: hub-linuxcontainers-20261229
+    steps:
+      - name: Verify and repack pinned images
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > sources.tsv <<'EOF'
+          debian-bookworm-amd64 images/debian/bookworm/amd64/default/20261229_05:24/rootfs.tar.xz c23af871225229112a697843be832e675ba8165ef75faddca5e523c086d3a059
+          debian-bookworm-arm64 images/debian/bookworm/arm64/default/20261229_05:24/rootfs.tar.xz fe082ba522b9cce508987ce5c75e042bfb58c60dc8855603ec2b547dc584c210
+          debian-trixie-amd64 images/debian/trixie/amd64/default/20261229_05:24/rootfs.tar.xz deff7d9ab14d86cffbcd217b0d0ba799ffae0caa6ab69933cacca051c757f19c
+          debian-trixie-arm64 images/debian/trixie/arm64/default/20261229_05:24/rootfs.tar.xz ba1ed8cb3d32c721cac7410632023e238ce459418588467086eb7e59106e92c2
+          archlinux-current-amd64 images/archlinux/current/amd64/default/20261229_04:18/rootfs.tar.xz d583d93a8e0189fe8c99927b690571be1b75e6beddb98dea1f7790f74e72ef25
+          archlinux-current-arm64 images/archlinux/current/arm64/default/20261229_04:18/rootfs.tar.xz 5ec8b01682c500937b24109f35fd376a44dd7a5cc3608deba2cfbc3ee23fce19
+          fedora-45-amd64 images/fedora/45/amd64/default/20261228_20:33/rootfs.tar.xz 978a40033dea6280cac13450a8bdc1012f7ea5d942abacb2d862a43a258b7811
+          fedora-45-arm64 images/fedora/45/arm64/default/20261228_20:33/rootfs.tar.xz 7d1c1efbe64a549230e16047c07ba8f5857a20c5a5d043b1921783e1e855c071
+          voidlinux-current-amd64 images/voidlinux/current/amd64/default/20261228_17:10/rootfs.tar.xz b2ae0452458e232653d5c6ef8a22a09d588590fce2278ed54277df425cdf15f2
+          voidlinux-current-arm64 images/voidlinux/current/arm64/default/20261228_17:10/rootfs.tar.xz 0021b3610470c27b1c14033324aed23affca8614bcc957f51bbcdde78c8eaec1
+          rockylinux-9-amd64 images/rockylinux/9/amd64/default/20261229_02:06/rootfs.tar.xz d1a3e48d9a342d152ad9ff7acd0b5e93568dd894ede5cd39711660f98bd5535b
+          rockylinux-9-arm64 images/rockylinux/9/arm64/default/20261229_02:06/rootfs.tar.xz 2be61df21aed32b70fd72bed45f1435e4416c73aeaf9f8adfe094a0120c477b6
+          almalinux-9-amd64 images/almalinux/9/amd64/default/20261228_23:08/rootfs.tar.xz 8efe2b1e24efbe473c568c9ee39e2278fcb7eaa3f850b2c5b85371b4c9ce86bf
+          almalinux-9-arm64 images/almalinux/9/arm64/default/20261228_23:08/rootfs.tar.xz 9f22a50f8ccda3684ff0aa40fee31f28dc1f8700cfa3fcc7fb9a4215c1020fcb
+          opensuse-tumbleweed-amd64 images/opensuse/tumbleweed/amd64/default/20261229_04:20/rootfs.tar.xz c05cfe8b482a58e21dffdb5c8a68a79254bf5207d6b6969e177e72e06f628e14
+          opensuse-tumbleweed-arm64 images/opensuse/tumbleweed/arm64/default/20261229_04:20/rootfs.tar.xz 0353d31f59e6429cd92142864617d09cf797d96c946f4ef118fe35f78b1bc909
+          gentoo-current-amd64 images/gentoo/current/amd64/openrc/20261229_16:07/rootfs.tar.xz b36a886da6037f5650d66dd57fd153f0e42218ab9c7c39df6ad8e0e904dd1012
+          gentoo-current-arm64 images/gentoo/current/arm64/openrc/20261229_16:07/rootfs.tar.xz 34081663f9cea6513d2302ac737006ba052f0e36607fc6987e09be2fde2c0230
+          kali-current-amd64 images/kali/current/amd64/default/20261228_17:14/rootfs.tar.xz 7fbebd943093ca9df74ab5e6c0ffbd31fb3b34decb8bfe038f2241254be4cddc
+          kali-current-arm64 images/kali/current/arm64/default/20261228_17:14/rootfs.tar.xz 302fe297a53482f46d9b43baf360d4721ddc6c12a902d3545217c406020bcbea
+          oracle-9-amd64 images/oracle/9/amd64/default/20261229_07:50/rootfs.tar.xz 3c2bfd41ee1ddbc4bf2ce0329be6a7dca3f3674ee666d053cae65c6753868bf6
+          oracle-9-arm64 images/oracle/9/arm64/default/20261229_07:56/rootfs.tar.xz f10bf0b081d43c70b6f56b615dc0edaade6973434d34b189e6d142511745d7c9
+          EOF
+          gh release view "$TAG" || gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --title 'NELRoot Hub • Linux Containers 2026-12-29' --notes 'Root filesystems from https://images.linuxcontainers.org/ recompressed without modifying tar contents. See sources.tsv for SHA256 and source paths.' sources.tsv
+          cat > pack <<'EOF'
+          set -euo pipefail
+          n=$1
+          trap 'rm -f "$n.xz" "$n.tar.gz"' EXIT
+          curl -fsSL --retry 3 "https://images.linuxcontainers.org/$2" -o "$n.xz"
+          echo "$3  $n.xz" | sha256sum -c -
+          xz -dc "$n.xz" | gzip -n -4 > "$n.tar.gz"
+          test "$(stat -c%s "$n.tar.gz")" -le 536870912
+          tar tzf "$n.tar.gz" | grep -E '^(\./)?(usr/)?bin/(sh|bash)$' > /dev/null
+          sha256sum "$n.tar.gz"
+          gh release upload "$TAG" "$n.tar.gz"
+          EOF
+          xargs -P 4 -n 3 bash pack < sources.tsv
