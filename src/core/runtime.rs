@@ -570,14 +570,19 @@ fn delegated_range(path: &str, id: u32, username: &str) -> io::Result<u32> {
             continue;
         }
         if let (Ok(start), Ok(count)) = (fields[1].parse::<u32>(), fields[2].parse::<u32>()) {
-            if count >= 65535 && start > 0 && start.checked_add(65534).is_some()
-                && !(start..=start + 65534).contains(&id) {
+            if count >= 65535
+                && start > 0
+                && start.checked_add(65534).is_some()
+                && !(start..=start + 65534).contains(&id)
+            {
                 return Ok(start);
             }
         }
     }
-    Err(io::Error::new(io::ErrorKind::PermissionDenied,
-        format!("NELRoot requires a delegated range of at least 65535 IDs in {path}")))
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("NELRoot requires a delegated range of at least 65535 IDs in {path}"),
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -586,10 +591,13 @@ fn configure_package_namespace(pid: libc::pid_t) -> io::Result<UserNamespaceMapp
     let gid = unsafe { libc::getegid() };
     let passwd = std::fs::read_to_string("/etc/passwd")?;
     let uid_text = uid.to_string();
-    let username = passwd.lines().find_map(|line| {
-        let fields: Vec<_> = line.split(':').collect();
-        (fields.len() >= 3 && fields[2] == uid_text).then(|| fields[0])
-    }).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "host user not found"))?;
+    let username = passwd
+        .lines()
+        .find_map(|line| {
+            let fields: Vec<_> = line.split(':').collect();
+            (fields.len() >= 3 && fields[2] == uid_text).then(|| fields[0])
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "host user not found"))?;
     let subuid = delegated_range("/etc/subuid", uid, username)?;
     let subgid = delegated_range("/etc/subgid", gid, username)?;
     for (helper, host, start) in [
@@ -597,16 +605,28 @@ fn configure_package_namespace(pid: libc::pid_t) -> io::Result<UserNamespaceMapp
         ("/usr/bin/newgidmap", gid, subgid),
     ] {
         let status = Command::new(helper)
-            .args([pid.to_string(), "0".into(), host.to_string(), "1".into(),
-                "1".into(), start.to_string(), "65535".into()])
+            .args([
+                pid.to_string(),
+                "0".into(),
+                host.to_string(),
+                "1".into(),
+                "1".into(),
+                start.to_string(),
+                "65535".into(),
+            ])
             .env_clear()
             .status()?;
         if !status.success() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                format!("{helper} failed: {status}; check uidmap and subordinate IDs")));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{helper} failed: {status}; check uidmap and subordinate IDs"),
+            ));
         }
     }
-    Ok(UserNamespaceMapping { host_uid: uid, host_gid: gid })
+    Ok(UserNamespaceMapping {
+        host_uid: uid,
+        host_gid: gid,
+    })
 }
 
 /// Create a private mount namespace after user-namespace mappings are installed.
