@@ -38,9 +38,7 @@ Source2:        LICENSE
 
 %description
 NELRoot is an independent systems project by AtDev. The current CLI
-manages host diagnostics and Linux root filesystem images. Guest
-execution capabilities are developed separately and are not implied
-by installation.
+manages persistent Linux environments with an integrated user namespace runtime.
 
 %prep
 

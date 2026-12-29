@@ -1,0 +1,39 @@
+name: Publish NELRoot 0.2.0
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/stable-0.2.0.yml]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  stable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check versions and publish from main
+        run: |
+          set -euo pipefail
+          test "$(jq -r .version package.json)" = 0.2.0
+          grep -qx 'version = "0.2.0"' Cargo.toml
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh workflow run release.yml --ref main -f release_tag=v0.2.0
+          gh workflow run crates-publish.yml --ref main
+      - name: Wait for release assets before publishing npm
+        run: |
+          set -euo pipefail
+          for i in {1..120}; do
+            if gh release view v0.2.0 --json assets --jq '.assets[].name' > /tmp/names 2>/dev/null && grep -qx nelroot-linux-x86_64.deb /tmp/names && grep -qx nelroot-linux-x86_64.rpm /tmp/names && test "$(grep -cE '^nelroot-.*\.(tar.gz|zip)$' /tmp/names)" -ge 6; then
+              test "$(gh api "repos/$GH_REPO/commits/v0.2.0" --jq .sha)" = "$GITHUB_SHA"
+              gh workflow run npm-publish.yml --ref main
+              exit 0
+            fi
+            sleep 20
+          done
+          exit 1
