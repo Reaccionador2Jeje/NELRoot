@@ -4,7 +4,7 @@
 
 NELRoot is an open-source systems project by **AtDev**. Its long-term goal is to execute Linux environments and other system images through independently developed runtime, executable-loading, syscall-compatibility, and CPU-emulation components.
 
-NELRoot is designed as an independent engine. PRoot and QEMU are not execution backends or runtime requirements.
+The native NELRoot runtime remains independent. The persistent `nelroot env` commands use PRoot by default or Bubblewrap on compatible systems. See [persistent environments](docs/entornos-hub.md).
 
 > **Development status:** Early development. NELRoot has a Linux-only native chroot launcher, a bounded memory mapper for host-native static PIE images, an initial RELATIVE RELA relocation stage for x86_64/AArch64, and a bounded ELF64 initial-stack image builder. These ELF tools prepare image data but do not execute guest code; the chroot launcher still relies on the host kernel for ELF loading and syscalls. Neither is a complete independent guest runtime or secure sandbox. See [docs/RUNTIME_ARCHITECTURE.md](docs/RUNTIME_ARCHITECTURE.md) for implementation boundaries.
 
