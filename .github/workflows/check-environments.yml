@@ -1,0 +1,47 @@
+name: Verify Hub environments
+on:
+  push:
+    branches: [hub-images-20261229]
+    paths: [.github/workflows/check-environments.yml]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        group: [0, 1, 2, 3]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y proot
+          arch=$(uname -m)
+          base=nelroot-linux-$arch
+          gh release download v0.1.3-auto.841 -p "$base.tar.gz" -p "$base.sha256"
+          sha256sum -c "$base.sha256"
+          tar xzf "$base.tar.gz"
+          export PATH="$PWD:$PATH"
+          curl -fsSL https://nelroot-hub.cristopheriguaran-7.workers.dev/v1/catalog > catalog.json
+          nelroot image hub-catalog-validate catalog.json
+          mapfile -t ids < <(jq -r --arg arch "$arch" '.images[]|select(.architecture==$arch)|.id' catalog.json)
+          failed=0
+          check_guest(){
+            bash scripts/nelroot-env create "$1" "$2" || return 1
+            bash scripts/nelroot-env exec "$1" /bin/sh -c 'echo hello > /tmp/nr-test' || return 1
+            bash scripts/nelroot-env exec "$1" /bin/sh -c 'read value < /tmp/nr-test && test "$value" = hello' || return 1
+            printf 'echo SHELL-OK; exit\n' | bash scripts/nelroot-env shell "$1" | grep -Fx SHELL-OK
+          }
+          test "${#ids[@]}" -ge 17
+          for ((i=GROUP;i<${#ids[@]};i+=4)); do
+            if check_guest "env$i" "${ids[i]}"; then echo "PASS ${ids[i]} $arch"; else echo "::error::FAIL ${ids[i]} $arch"; failed=1; fi
+          done
+          exit "$failed"
