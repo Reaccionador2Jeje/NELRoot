@@ -1372,6 +1372,19 @@ fn spawn_rootfs(
             }
 
             if persistent {
+                // Allocate an independent PTY instance, never expose host PTYs.
+                if libc::mkdir(c"dev/pts".as_ptr(), 0o755) != 0
+                    || libc::mount(
+                        c"devpts".as_ptr(),
+                        c"dev/pts".as_ptr(),
+                        c"devpts".as_ptr(),
+                        (libc::MS_NOSUID | libc::MS_NOEXEC) as libc::c_ulong,
+                        c"newinstance,ptmxmode=0666,mode=0620,gid=5".as_ptr().cast::<libc::c_void>(),
+                    ) != 0
+                    || libc::symlink(c"pts/ptmx".as_ptr(), c"dev/ptmx".as_ptr()) != 0
+                {
+                    rootless_child_fail(error_pipe[1], 19);
+                }
                 for (src, dst) in [
                     (c"/dev/null", c"dev/null"),
                     (c"/dev/zero", c"dev/zero"),
