@@ -1,3 +1,6 @@
+#[path = "native_sessions.rs"]
+mod native_sessions;
+
 use clap::Subcommand;
 use nelroot::core::config;
 use std::{
@@ -12,6 +15,78 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Action {
+    /// Stop all supervised sessions of one environment.
+    StopAll {
+        name: String,
+    },
+    /// Clear stale PID and stop markers in inactive sessions. Preserve logs and commands.
+    Cleanup {
+        name: String,
+    },
+    /// Configure localhost port forwarding for NAT sessions.
+    Ports {
+        name: String,
+        /// Override environment defaults for just this session.
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        add: Option<String>,
+        /// Start with an empty list. Can be combined with --add.
+        #[arg(long)]
+        clear: bool,
+        /// Remove the override and use environment defaults again.
+        #[arg(long,requires="session",conflicts_with_all=["add","clear"])]
+        inherit: bool,
+    },
+    Start {
+        name: String,
+        session: String,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    Stop {
+        name: String,
+        session: String,
+    },
+    Restart {
+        name: String,
+        session: String,
+    },
+    Status {
+        name: String,
+        session: String,
+    },
+    Sessions {
+        name: String,
+    },
+    Logs {
+        name: String,
+        session: String,
+        #[arg(short, long)]
+        follow: bool,
+    },
+    Autostart {
+        name: String,
+        session: String,
+        #[arg(value_parser = ["on", "off"])]
+        enabled: String,
+    },
+    Recover,
+    AutostartList,
+    #[command(hide = true)]
+    Supervise {
+        name: String,
+        session: String,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+
+    /// Import a local Linux root filesystem archive.
+    Import {
+        name: String,
+        archive: PathBuf,
+    },
+
     /// Download and verify a native image into a new private directory.
     Create {
         name: String,
@@ -20,7 +95,9 @@ pub(super) enum Action {
         hub: Option<String>,
     },
     /// Open Bash or sh in a persistent environment.
-    Shell { name: String },
+    Shell {
+        name: String,
+    },
     /// Execute a program inside an environment, preserving its exit code.
     Exec {
         name: String,
@@ -30,9 +107,13 @@ pub(super) enum Action {
     /// List local environments without contacting the Hub.
     List,
     /// Print the image, Hub and writable filesystem path.
-    Info { name: String },
+    Info {
+        name: String,
+    },
     /// Update packages using the guest package manager.
-    Update { name: String },
+    Update {
+        name: String,
+    },
     /// Install packages using the guest package manager.
     Install {
         name: String,
@@ -40,11 +121,18 @@ pub(super) enum Action {
         packages: Vec<String>,
     },
     /// Inspect guest networking and resource limits.
-    Doctor { name: String },
+    Doctor {
+        name: String,
+    },
     /// Display guest filesystem and memory statistics.
-    Stats { name: String },
+    Stats {
+        name: String,
+    },
     /// Rename a stopped environment.
-    Rename { name: String, new_name: String },
+    Rename {
+        name: String,
+        new_name: String,
+    },
     /// Remove a stopped environment permanently.
     Remove {
         name: String,
@@ -54,7 +142,7 @@ pub(super) enum Action {
     /// Display the current environment network configuration.
     Config {
         name: String,
-        #[arg(long, value_parser = ["host", "isolated"])]
+        #[arg(long, value_parser = ["host", "isolated", "nat"])]
         network: Option<String>,
         #[arg(long, value_parser = clap::value_parser!(u64).range(128..=65536))]
         memory_mb: Option<u64>,
@@ -66,13 +154,19 @@ pub(super) enum Action {
         file_mb: Option<u64>,
     },
     /// Copy a stopped environment to a new name.
-    Clone { name: String, new_name: String },
+    Clone {
+        name: String,
+        new_name: String,
+    },
     /// List processes visible inside a new guest PID namespace.
-    Processes { name: String },
+    Processes {
+        name: String,
+    },
     /// Export the guest filesystem to a new tar archive.
-    Export { name: String, output: PathBuf },
-
-
+    Export {
+        name: String,
+        output: PathBuf,
+    },
 }
 
 fn valid(s: &str) -> bool {
@@ -134,6 +228,58 @@ fn create(base: &Path, name: &str, image: &str, hub: Option<String>) -> Result<(
     println!("nelroot env shell {name}");
     Ok(())
 }
+
+fn import_local(base: &Path, name: &str, archive: &Path) -> Result<()> {
+    let dir = location(base, name)?;
+    let archive = archive.canonicalize()?;
+
+    if !archive.is_file() {
+        return Err("expected a regular archive file".into());
+    }
+
+    fs::create_dir_all(base)?;
+
+    let exe = env::current_exe()?;
+
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+
+    let result = (|| -> Result<()> {
+        let status = Command::new(&exe)
+            .env("NELROOT_HOME", &dir)
+            .args(["image", "import", "system"])
+            .arg(&archive)
+            .status()?;
+
+        if !status.success() {
+            return Err("local image import failed".into());
+        }
+
+        let root = dir.join("images/system");
+
+        if !root.is_dir() || root.is_symlink() {
+            return Err("invalid imported filesystem".into());
+        }
+
+        fs::write(dir.join("origin.tmp"), "local/rootfs\nlocal\n")?;
+
+        fs::rename(dir.join("origin.tmp"), dir.join("origin"))?;
+
+        Ok(())
+    })();
+
+    if let Err(error) = result {
+        if let Err(cleanup) = fs::remove_dir_all(&dir) {
+            eprintln!("Cleanup failed: {cleanup}");
+        }
+        return Err(error);
+    }
+
+    println!("Imported environment: {name}");
+    println!("nelroot env shell {name}");
+
+    Ok(())
+}
+
 fn open(base: &Path, name: &str) -> Result<(PathBuf, String)> {
     let dir = location(base, name)?;
     let origin = fs::read_to_string(dir.join("origin"))
@@ -165,7 +311,7 @@ fn launch(root: &Path, args: &[String]) -> Result<()> {
         if path.exists() {
             let network = fs::read_to_string(path)?;
             match network.trim() {
-                "host" | "isolated" => {
+                "host" | "isolated" | "nat" => {
                     // This CLI process launches only one environment.
                     unsafe { env::set_var("NELROOT_ENV_NETWORK", network.trim()) };
                 }
@@ -243,9 +389,202 @@ fn packages(root: &Path, mode: &str, names: &[String]) -> Result<()> {
     launch(root, &args)
 }
 
+fn export_native(base: &Path, name: &str, output: &Path) -> Result<()> {
+    open(base, name)?;
+
+    let compressed = output.to_string_lossy().ends_with(".tar.gz");
+
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+
+    let status = Command::new(env::current_exe()?)
+        .args(["env", "exec", name, "tar"])
+        .args([
+            "--exclude=./proc",
+            "--exclude=./dev",
+            "--exclude=./sys",
+            "--exclude=./run",
+            "-C",
+            "/",
+            if compressed { "-czf" } else { "-cf" },
+            "-",
+            ".",
+        ])
+        .stdout(std::process::Stdio::from(file))
+        .status();
+
+    if !matches!(status, Ok(status) if status.success()) {
+        fs::remove_file(output)?;
+        return Err("native export failed".into());
+    }
+
+    println!("Exported {}", output.display());
+    Ok(())
+}
+
+fn clone_native(base: &Path, name: &str, new_name: &str) -> Result<()> {
+    open(base, name)?;
+
+    let destination = location(base, new_name)?;
+
+    if destination.exists() {
+        return Err("destination already exists".into());
+    }
+
+    let temporary = base.join(format!(".clone-{}-{}.tar.gz", new_name, std::process::id()));
+
+    export_native(base, name, &temporary)?;
+
+    let result = import_local(base, new_name, &temporary);
+
+    let _ = fs::remove_file(&temporary);
+
+    result?;
+
+    let source = location(base, name)?;
+
+    for key in [
+        "network",
+        "memory_mb",
+        "cpu_seconds",
+        "open_files",
+        "file_mb",
+    ] {
+        let path = source.join(key);
+
+        if path.is_file() {
+            fs::copy(path, destination.join(key))?;
+        }
+    }
+
+    println!("Cloned {name} to {new_name}");
+    Ok(())
+}
+
+fn ports_file(dir: &Path, session: Option<&str>) -> Result<PathBuf> {
+    match session {
+        Some(id) if valid(id) => Ok(dir.join(format!("ports-{id}.json"))),
+        Some(_) => Err("invalid session name".into()),
+        None => Ok(dir.join("ports.json")),
+    }
+}
+fn read_ports(dir: &Path, session: Option<&str>) -> Result<Vec<(String, u16, u16)>> {
+    let mut path = ports_file(dir, session)?;
+    if session.is_some() && !path.try_exists()? {
+        path = ports_file(dir, None)?;
+    }
+    match fs::read(path) {
+        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_session(
+    root: &Path,
+    session: &str,
+    args: &[String],
+) -> Result<nelroot::core::runtime::RootlessProcess> {
+    if let Some(dir) = root.parent().and_then(Path::parent) {
+        for (file, key) in [
+            ("memory_mb", "NELROOT_ENV_MEMORY_MB"),
+            ("cpu_seconds", "NELROOT_ENV_CPU_SECONDS"),
+            ("open_files", "NELROOT_ENV_OPEN_FILES"),
+            ("file_mb", "NELROOT_ENV_FILE_MB"),
+        ] {
+            let path = dir.join(file);
+            if path.exists() {
+                let value = fs::read_to_string(path)?;
+                let number = value.trim().parse::<u64>()?;
+                unsafe { env::set_var(key, number.to_string()) };
+            }
+        }
+        let path = dir.join("network");
+        if path.exists() {
+            let network = fs::read_to_string(path)?;
+            match network.trim() {
+                "host" | "isolated" | "nat" => {
+                    // This CLI process launches only one environment.
+                    unsafe { env::set_var("NELROOT_ENV_NETWORK", network.trim()) };
+                }
+                _ => return Err("invalid saved network configuration".into()),
+            }
+        }
+    }
+
+    let dir = root
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing environment directory")?;
+    let ports = serde_json::to_string(&read_ports(dir, Some(session))?)?;
+    unsafe { env::set_var("NELROOT_ENV_PORTS", ports) };
+    let cmd = args.first().ok_or("missing command")?;
+
+    if cmd.starts_with('/') {
+        nelroot::core::runtime::spawn_environment(root, cmd, &args[1..])
+    } else {
+        let mut argv = vec!["-c".into(), r#"exec "$@""#.into(), "nelroot".into()];
+        argv.extend_from_slice(args);
+        nelroot::core::runtime::spawn_environment(root, "/bin/sh", &argv)
+    }
+}
+
 pub(super) fn run(action: Action) -> Result<()> {
     let base = config::data_dir().join("environments");
-    match action{
+    match action {
+        Action::StopAll { name } => native_sessions::session_batch(&base,&name,false),
+        Action::Cleanup { name } => native_sessions::session_batch(&base,&name,true),
+        Action::Ports { name,session,add,clear,inherit } => {
+            open(&base,&name)?;
+            let dir=location(&base,&name)?;
+            let path=ports_file(&dir,session.as_deref())?;
+            let change=clear || add.is_some() || inherit;
+            if change {native_sessions::ensure_idle(&base,&name)?;}
+            if inherit && path.try_exists()? {fs::remove_file(&path)?;}
+            let mut ports=if clear {Vec::new()} else {read_ports(&dir,session.as_deref())?};
+
+            if let Some(spec) = add {
+                let (pair, proto) = spec.split_once('/').unwrap_or((&spec, "tcp"));
+                let (host, guest) = pair.split_once(':').ok_or("expected HOST:GUEST/tcp or /udp")?;
+                let (host, guest): (u16,u16) = (host.parse()?, guest.parse()?);
+                if !matches!(proto,"tcp"|"udp") || host < 1024 || guest == 0 { return Err("invalid port mapping (host must be >=1024)".into()); }
+                if ports.iter().any(|(p,h,_)| p == proto && *h == host) { return Err("duplicate host port".into()); }
+                ports.push((proto.into(),host,guest));
+            }
+            if change && !inherit {
+            let temp = path.with_extension(format!("tmp-{}",std::process::id()));
+            fs::write(&temp, serde_json::to_vec_pretty(&ports)?)?; fs::rename(temp,path)?;
+            }
+            for (proto,host,guest) in ports { println!("127.0.0.1:{host} -> {guest}/{proto}"); }
+            Ok(())
+        },
+        Action::Start { name, session, command } =>
+            native_sessions::start(&base, &name, &session, &command),
+        Action::Stop { name, session } =>
+            native_sessions::stop(&base, &name, &session),
+        Action::Restart { name, session } =>
+            native_sessions::restart(&base, &name, &session),
+        Action::Status { name, session } =>
+            native_sessions::status(&base, &name, &session),
+        Action::Sessions { name } =>
+            native_sessions::list(&base, &name),
+        Action::Logs { name, session, follow } =>
+            native_sessions::logs(&base, &name, &session, follow),
+        Action::Autostart { name, session, enabled } =>
+            native_sessions::autostart(&base, &name, &session, enabled == "on"),
+        Action::Recover =>
+            native_sessions::recover(&base, false),
+        Action::AutostartList =>
+            native_sessions::recover(&base, true),
+        Action::Supervise { name, session, command } =>
+            native_sessions::supervise(&base, &name, &session, &command),
+
+        Action::Import { name, archive } => {
+            import_local(&base, &name, &archive)
+        },
  Action::Create{name,image,hub}=>create(&base,&name,&image,hub),
  Action::List=>{
  if !base.try_exists()?{return Ok(())}
@@ -272,6 +611,7 @@ pub(super) fn run(action: Action) -> Result<()> {
             "df -h /; cat /proc/meminfo; ulimit -a".into(),
         ]),
         Action::Remove { name, yes } => {
+ native_sessions::ensure_idle(&base, &name)?;
             if !yes {
                 return Err("close all guest sessions first, then pass --yes to permanently remove the environment".into());
             }
@@ -317,42 +657,11 @@ pub(super) fn run(action: Action) -> Result<()> {
             Ok(())
         },
         Action::Clone { name, new_name } => {
-            open(&base, &name)?;
-            let source = location(&base, &name)?;
-            let destination = location(&base, &new_name)?;
-            fs::DirBuilder::new().mode(0o700).create(&destination)?;
-            let status = Command::new("cp")
-                .arg("-a")
-                .arg(source.join("."))
-                .arg(&destination)
-                .status();
-            if !matches!(status, Ok(status) if status.success()) {
-                let _ = fs::remove_dir_all(&destination);
-                return Err("clone failed; check ownership and available disk space".into());
-            }
-            println!("Cloned {name} to {new_name}");
-            Ok(())
-        },
+ native_sessions::ensure_idle(&base, &name)?; clone_native(&base, &name, &new_name) },
         Action::Export { name, output } => {
-            use std::io::Write;
-            let (root, _) = open(&base, &name)?;
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
-            let result = Command::new("tar")
-                .args(["-C"])
-                .arg(root)
-                .args(["-cf", "-", "."])
-                .stdout(std::process::Stdio::from(file.try_clone()?))
-                .status();
-            if !matches!(result, Ok(status) if status.success()) {
-                drop(file);
-                fs::remove_file(&output)?;
-                return Err("export failed; partial archive removed".into());
-            }
-            file.flush()?;
-            println!("Exported {}", output.display());
-            Ok(())
-        },
+ native_sessions::ensure_idle(&base, &name)?; export_native(&base, &name, &output) },
         Action::Rename { name, new_name } => {
+ native_sessions::ensure_idle(&base, &name)?;
             open(&base, &name)?;
             let source = location(&base, &name)?;
             let destination = location(&base, &new_name)?;
