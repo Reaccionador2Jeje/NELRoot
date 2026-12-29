@@ -52,7 +52,13 @@ pub(super) enum Action {
         yes: bool,
     },
     /// Display the current environment network configuration.
-    Config { name: String },
+    Config {
+        name: String,
+        #[arg(long, value_parser = ["host", "isolated"])]
+        network: Option<String>,
+    },
+    /// Copy a stopped environment to a new name.
+    Clone { name: String, new_name: String },
     /// Export the guest filesystem to a new tar archive.
     Export { name: String, output: PathBuf },
 
@@ -131,6 +137,19 @@ fn open(base: &Path, name: &str) -> Result<(PathBuf, String)> {
 #[cfg(target_os = "linux")]
 fn launch(root: &Path, args: &[String]) -> Result<()> {
     use std::os::unix::process::ExitStatusExt;
+    if let Some(dir) = root.parent().and_then(Path::parent) {
+        let path = dir.join("network");
+        if path.exists() {
+            let network = fs::read_to_string(path)?;
+            match network.trim() {
+                "host" | "isolated" => {
+                    // This CLI process launches only one environment.
+                    unsafe { env::set_var("NELROOT_ENV_NETWORK", network.trim()) };
+                }
+                _ => return Err("invalid saved network configuration".into()),
+            }
+        }
+    }
     let cmd = args.first().ok_or("missing command")?;
     let status=if cmd.starts_with('/') {
  nelroot::core::runtime::run_environment(root,cmd,&args[1..])
@@ -234,10 +253,39 @@ pub(super) fn run(action: Action) -> Result<()> {
             println!("Removed {name}");
             Ok(())
         },
-        Action::Config { name } => {
+        Action::Config { name, network } => {
             open(&base, &name)?;
-            println!("Network: {}", if env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("host") { "host" } else { "isolated" });
-            println!("Set NELROOT_ENV_NETWORK=host to enable shared networking.");
+            let path = location(&base, &name)?.join("network");
+            if let Some(value) = network {
+                let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+                file.write_all(value.as_bytes())?;
+                fs::rename(temporary, &path)?;
+            }
+            let value = if path.exists() {
+                fs::read_to_string(path)?
+            } else {
+                env::var("NELROOT_ENV_NETWORK").unwrap_or_else(|_| "isolated".into())
+            };
+            println!("Network: {}", value.trim());
+            Ok(())
+        },
+        Action::Clone { name, new_name } => {
+            open(&base, &name)?;
+            let source = location(&base, &name)?;
+            let destination = location(&base, &new_name)?;
+            fs::DirBuilder::new().mode(0o700).create(&destination)?;
+            let status = Command::new("cp")
+                .arg("-a")
+                .arg(source.join("."))
+                .arg(&destination)
+                .status();
+            if !matches!(status, Ok(status) if status.success()) {
+                let _ = fs::remove_dir_all(&destination);
+                return Err("clone failed; check ownership and available disk space".into());
+            }
+            println!("Cloned {name} to {new_name}");
             Ok(())
         },
         Action::Export { name, output } => {
