@@ -40,5 +40,5 @@ if [[ "$action" == shell ]]; then
 fi
 (( $# )) || die "missing command"
 echo "PRoot: trusted guests only. Changes persist in $root" >&2
-exec env -i TERM="${TERM:-xterm}" HOME=/root USER=root LANG=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+exec env -i PROOT_NO_SECCOMP=1 TERM="${TERM:-xterm}" HOME=/root USER=root LANG=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
  "$(command -v proot)" -0 -r "$root" -w / -b /dev/null -b /dev/urandom -b /etc/resolv.conf "$@"
