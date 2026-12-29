@@ -34,6 +34,7 @@ pub struct RootlessProcess {
     pid: libc::pid_t,
     runtime_mount: PathBuf,
     running: bool,
+    network: Option<NatHelper>,
 }
 
 #[cfg(target_os = "linux")]
@@ -56,6 +57,7 @@ impl RootlessProcess {
             }
             if result == self.pid {
                 self.running = false;
+                self.network.take();
                 let _ = std::fs::remove_dir(&self.runtime_mount);
                 return Ok(Some(ExitStatus::from_raw(status)));
             }
@@ -77,6 +79,7 @@ impl RootlessProcess {
         }
         let status = wait_for_child(self.pid)?;
         self.running = false;
+        self.network.take();
         let _ = std::fs::remove_dir(&self.runtime_mount);
         Ok(ExitStatus::from_raw(status))
     }
@@ -559,6 +562,75 @@ pub fn configure_user_namespace_mappings(
     Ok(mapping)
 }
 
+// Use only ranges delegated to the invoking user by the host administrator.
+#[cfg(target_os = "linux")]
+fn delegated_range(path: &str, id: u32, username: &str) -> io::Result<u32> {
+    let numeric = id.to_string();
+    let data = std::fs::read_to_string(path)?;
+    for line in data.lines() {
+        let fields: Vec<_> = line.split(':').collect();
+        if fields.len() != 3 || (fields[0] != username && fields[0] != numeric) {
+            continue;
+        }
+        if let (Ok(start), Ok(count)) = (fields[1].parse::<u32>(), fields[2].parse::<u32>())
+            && count >= 65535
+            && start > 0
+            && start.checked_add(65534).is_some()
+            && !(start..=start + 65534).contains(&id)
+        {
+            return Ok(start);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("NELRoot requires a delegated range of at least 65535 IDs in {path}"),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn configure_package_namespace(pid: libc::pid_t) -> io::Result<UserNamespaceMapping> {
+    let uid = unsafe { libc::geteuid() };
+    let gid = unsafe { libc::getegid() };
+    let passwd = std::fs::read_to_string("/etc/passwd")?;
+    let uid_text = uid.to_string();
+    let username = passwd
+        .lines()
+        .find_map(|line| {
+            let fields: Vec<_> = line.split(':').collect();
+            (fields.len() >= 3 && fields[2] == uid_text).then(|| fields[0])
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "host user not found"))?;
+    let subuid = delegated_range("/etc/subuid", uid, username)?;
+    let subgid = delegated_range("/etc/subgid", gid, username)?;
+    for (helper, host, start) in [
+        ("/usr/bin/newuidmap", uid, subuid),
+        ("/usr/bin/newgidmap", gid, subgid),
+    ] {
+        let status = Command::new(helper)
+            .args([
+                pid.to_string(),
+                "0".into(),
+                host.to_string(),
+                "1".into(),
+                "1".into(),
+                start.to_string(),
+                "65535".into(),
+            ])
+            .env_clear()
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{helper} failed: {status}; check uidmap and subordinate IDs"),
+            ));
+        }
+    }
+    Ok(UserNamespaceMapping {
+        host_uid: uid,
+        host_gid: gid,
+    })
+}
+
 /// Create a private mount namespace after user-namespace mappings are installed.
 ///
 /// Call this inside the child after it has entered a user namespace and received
@@ -932,11 +1004,11 @@ pub fn spawn_rootless_image_with_env(
 
 /// Run a trusted, user-owned environment. Keep imported image and service launches read-only.
 #[cfg(target_os = "linux")]
-pub fn run_environment(
+pub fn spawn_environment(
     rootfs: &Path,
     program: &str,
     arguments: &[String],
-) -> Result<ExitStatus, Box<dyn std::error::Error>> {
+) -> Result<RootlessProcess, Box<dyn std::error::Error>> {
     use std::os::unix::fs::MetadataExt;
     let uid = unsafe { libc::geteuid() };
     let meta = std::fs::symlink_metadata(rootfs)?;
@@ -967,6 +1039,55 @@ pub fn run_environment(
     if mode & 0o700 != 0o700 {
         handle.set_permissions(std::fs::Permissions::from_mode((mode & 0o777) | 0o700))?;
     }
+    // Host networking needs the host resolver, not stale image DNS settings.
+    if matches!(
+        std::env::var("NELROOT_ENV_NETWORK").as_deref(),
+        Ok("host" | "nat")
+    ) {
+        let etc = rootfs.join("etc");
+        if !std::fs::symlink_metadata(&etc)?.is_dir() {
+            return Err("unsafe guest /etc directory".into());
+        }
+        let resolver = if std::env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("nat") {
+            b"nameserver 10.0.2.3\n".to_vec()
+        } else {
+            std::fs::read("/etc/resolv.conf")?
+        };
+        // Prefer upstream DNS when systemd-resolved publishes a usable list.
+        let resolver = if String::from_utf8_lossy(&resolver)
+            .lines()
+            .any(|line| line.trim() == "nameserver 127.0.0.53")
+        {
+            std::fs::read("/run/systemd/resolve/resolv.conf")
+                .ok()
+                .filter(|data| {
+                    String::from_utf8_lossy(data).lines().any(|line| {
+                        line.split_whitespace()
+                            .nth(1)
+                            .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+                            .is_some_and(|ip| line.starts_with("nameserver ") && !ip.is_loopback())
+                    })
+                })
+                .unwrap_or(resolver)
+        } else {
+            resolver
+        };
+        let destination = etc.join("resolv.conf");
+        let temporary = etc.join(format!(".nelroot-resolv-{}", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&temporary)?;
+        use std::io::Write;
+        let result = file
+            .write_all(&resolver)
+            .and_then(|_| std::fs::rename(&temporary, &destination));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result?;
+    }
     let vars = BTreeMap::from([
         ("HOME".into(), "/root".into()),
         (
@@ -975,15 +1096,47 @@ pub fn run_environment(
         ),
         ("LANG".into(), "C".into()),
     ]);
-    let mut guest = spawn_rootfs(
+    fn limit(
+        key: &str,
+        default: u64,
+        min: u64,
+        max: u64,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
+        match std::env::var(key) {
+            Ok(value) => {
+                let number = value.parse::<u64>()?;
+                if !(min..=max).contains(&number) {
+                    return Err(format!("{key} must be between {min} and {max}").into());
+                }
+                Ok(number)
+            }
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            Err(error) => Err(error.into()),
+        }
+    }
+    spawn_rootfs(
         rootfs,
         program,
         arguments,
         Path::new("/"),
         &vars,
-        ResourceLimits::default(),
+        ResourceLimits {
+            address_space_bytes: limit("NELROOT_ENV_MEMORY_MB", 4096, 128, 65536)? * 1024 * 1024,
+            cpu_seconds: limit("NELROOT_ENV_CPU_SECONDS", 1800, 1, 86400)?,
+            max_open_files: limit("NELROOT_ENV_OPEN_FILES", 4096, 64, 65536)?,
+            max_file_size_bytes: limit("NELROOT_ENV_FILE_MB", 2048, 1, 65536)? * 1024 * 1024,
+        },
         true,
-    )?;
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub fn run_environment(
+    rootfs: &Path,
+    program: &str,
+    arguments: &[String],
+) -> Result<ExitStatus, Box<dyn std::error::Error>> {
+    let mut guest = spawn_environment(rootfs, program, arguments)?;
     // Hand the controlling terminal to the guest, including if it stopped on its first read.
     let fg = unsafe { libc::tcgetpgrp(0) };
     let switched =
@@ -1018,6 +1171,13 @@ fn spawn_rootfs(
     limits: ResourceLimits,
     persistent: bool,
 ) -> Result<RootlessProcess, Box<dyn std::error::Error>> {
+    let nat = persistent && std::env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("nat");
+    let ports: Vec<(String, u16, u16)> = if nat {
+        serde_json::from_str(&std::env::var("NELROOT_ENV_PORTS").unwrap_or_else(|_| "[]".into()))?
+    } else {
+        Vec::new()
+    };
+    check_session_ports(&ports)?;
     let host_net = persistent && std::env::var("NELROOT_ENV_NETWORK").as_deref() == Ok("host");
     // Some hosted CI/container environments deny CLONE_NEWNET even when
     // user, mount and PID namespaces are available. Keep strict isolation as
@@ -1124,6 +1284,7 @@ fn spawn_rootfs(
         return Err(error.into());
     }
 
+    let launcher_pid = unsafe { libc::getpid() };
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         let error = io::Error::last_os_error();
@@ -1156,18 +1317,28 @@ fn spawn_rootfs(
                 libc::write(ready_pipe[1], (&value as *const u8).cast(), 1);
                 libc::_exit(125);
             }
+            // Set after entering the user namespace, which changes credentials.
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
+                || libc::getppid() != launcher_pid
+            {
+                libc::_exit(125);
+            }
             let ready = 0_u8;
             if libc::write(ready_pipe[1], (&ready as *const u8).cast(), 1) != 1 {
                 libc::_exit(125);
             }
-            libc::close(ready_pipe[1]);
+            if !nat {
+                libc::close(ready_pipe[1]);
+            }
 
             let mut release = 0_u8;
             if libc::read(release_pipe[0], (&mut release as *mut u8).cast(), 1) != 1 || release != 1
             {
                 libc::_exit(125);
             }
-            libc::close(release_pipe[0]);
+            if !nat {
+                libc::close(release_pipe[0]);
+            }
 
             // Prefer a private network namespace. Only fall back to the
             // host network when the caller explicitly opted in and the host
@@ -1179,6 +1350,18 @@ fn spawn_rootfs(
                 }
             }
 
+            if nat {
+                if libc::write(ready_pipe[1], (&0u8 as *const u8).cast(), 1) != 1 {
+                    libc::_exit(125);
+                }
+                libc::close(ready_pipe[1]);
+                if libc::read(release_pipe[0], (&mut release as *mut u8).cast(), 1) != 1
+                    || release != 1
+                {
+                    libc::_exit(125);
+                }
+                libc::close(release_pipe[0]);
+            }
             if libc::unshare(libc::CLONE_NEWNS) != 0 {
                 rootless_child_fail(error_pipe[1], 1);
             }
@@ -1198,7 +1381,7 @@ fn spawn_rootfs(
             }
 
             // Crear PID 1: ejecutará el programa invitado.
-            let init_pid = libc::fork();
+            let init_pid = nelroot_monitor_fork();
             if init_pid < 0 {
                 rootless_child_fail(error_pipe[1], 15);
             }
@@ -1274,6 +1457,21 @@ fn spawn_rootfs(
             }
 
             if persistent {
+                // Allocate an independent PTY instance, never expose host PTYs.
+                if libc::mkdir(c"dev/pts".as_ptr(), 0o755) != 0
+                    || libc::mount(
+                        c"devpts".as_ptr(),
+                        c"dev/pts".as_ptr(),
+                        c"devpts".as_ptr(),
+                        (libc::MS_NOSUID | libc::MS_NOEXEC) as libc::c_ulong,
+                        c"newinstance,ptmxmode=0666,mode=0620,gid=5"
+                            .as_ptr()
+                            .cast::<libc::c_void>(),
+                    ) != 0
+                    || libc::symlink(c"pts/ptmx".as_ptr(), c"dev/ptmx".as_ptr()) != 0
+                {
+                    rootless_child_fail(error_pipe[1], 19);
+                }
                 for (src, dst) in [
                     (c"/dev/null", c"dev/null"),
                     (c"/dev/zero", c"dev/zero"),
@@ -1363,6 +1561,10 @@ fn spawn_rootfs(
             if persistent {
                 // Do not let guest root regain namespace administration on exec.
                 for cap in 0..64 {
+                    // Keep only filesystem and credential capabilities required by package managers.
+                    if matches!(cap, 0 | 1 | 3 | 4 | 6 | 7) {
+                        continue;
+                    }
                     if libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0) != 0
                         && *libc::__errno_location() != libc::EINVAL
                     {
@@ -1418,7 +1620,9 @@ fn spawn_rootfs(
         break result;
     };
     unsafe {
-        libc::close(ready_pipe[0]);
+        if !nat {
+            libc::close(ready_pipe[0]);
+        }
     }
     if ready_result != 1 || ready != 0 {
         unsafe {
@@ -1434,7 +1638,12 @@ fn spawn_rootfs(
         });
     }
 
-    if let Err(error) = configure_user_namespace_mappings(pid) {
+    let mapping_result = if persistent {
+        configure_package_namespace(pid)
+    } else {
+        configure_user_namespace_mappings(pid)
+    };
+    if let Err(error) = mapping_result {
         unsafe {
             libc::close(release_pipe[1]);
             libc::kill(pid, libc::SIGKILL);
@@ -1449,7 +1658,9 @@ fn spawn_rootfs(
     let release = 1_u8;
     let released = unsafe { libc::write(release_pipe[1], (&release as *const u8).cast(), 1) };
     unsafe {
-        libc::close(release_pipe[1]);
+        if !nat {
+            libc::close(release_pipe[1]);
+        }
     }
     if released != 1 {
         let error = io::Error::last_os_error();
@@ -1464,6 +1675,45 @@ fn spawn_rootfs(
         return Err(error.into());
     }
 
+    let network = if nat {
+        let mut byte = 0u8;
+        let result = (|| -> Result<NatHelper, Box<dyn std::error::Error>> {
+            let mut poll = libc::pollfd {
+                fd: ready_pipe[0],
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut poll, 1, 10000) } <= 0
+                || unsafe { libc::read(ready_pipe[0], (&mut byte as *mut u8).cast(), 1) } != 1
+            {
+                return Err("network namespace did not become ready".into());
+            }
+            let helper = configure_nat(pid, &target, &ports)?;
+            if unsafe { libc::write(release_pipe[1], (&1u8 as *const u8).cast(), 1) } != 1 {
+                return Err("network release failed".into());
+            }
+            Ok(helper)
+        })();
+        unsafe {
+            libc::close(ready_pipe[0]);
+            libc::close(release_pipe[1]);
+        }
+        match result {
+            Ok(helper) => Some(helper),
+            Err(error) => {
+                unsafe {
+                    libc::close(error_pipe[0]);
+                    libc::kill(-pid, libc::SIGKILL);
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                let _ = wait_for_child(pid);
+                let _ = std::fs::remove_dir(&target);
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
     let child_failure = read_child_failure(error_pipe[0]);
     unsafe {
         libc::close(error_pipe[0]);
@@ -1523,7 +1773,206 @@ fn spawn_rootfs(
         pid,
         runtime_mount: target,
         running: true,
+        network,
     })
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct NatHelper(std::process::Child);
+#[cfg(target_os = "linux")]
+impl Drop for NatHelper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[cfg(target_os = "linux")]
+fn configure_nat(
+    pid: libc::pid_t,
+    target: &Path,
+    ports: &[(String, u16, u16)],
+) -> Result<NatHelper, Box<dyn std::error::Error>> {
+    use std::io::Read;
+    use std::os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::CommandExt},
+    };
+    use std::process::Stdio;
+    use std::time::Duration;
+    let (mut reader, writer) = UnixStream::pair()?;
+    reader.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let fd = writer.as_raw_fd();
+    // Keep the Unix socket path short even with a deeply nested NELROOT_HOME.
+    let directory = std::fs::File::open(target)?;
+    let socket = format!("/proc/self/fd/{}/nat.sock", directory.as_raw_fd());
+    let mut command = Command::new("slirp4netns");
+    command
+        .args([
+            "--configure",
+            "--disable-host-loopback",
+            "--mtu=1500",
+            "--exit-fd=0",
+        ])
+        .arg(format!("--ready-fd={fd}"));
+    if !ports.is_empty() {
+        command
+            .current_dir(target)
+            .args(["--api-socket", "nat.sock"]);
+    }
+    command
+        .arg(pid.to_string())
+        .arg("tap0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let helper = NatHelper(
+        command
+            .spawn()
+            .map_err(|e| format!("cannot start slirp4netns: {e}"))?,
+    );
+    drop(writer);
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let mut ready = [0u8; 1];
+        reader
+            .read_exact(&mut ready)
+            .map_err(|e| format!("slirp4netns readiness failed: {e}"))?;
+        for (proto, host, guest) in ports {
+            let publish = || -> Result<(), Box<dyn std::error::Error>> {
+                let mut stream = UnixStream::connect(&socket)?;
+                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+                // slirp4netns handles one read per connection. Formatting directly
+                // into the stream can split the JSON across several writes.
+                send_forward(&mut stream, proto, *host, *guest)?;
+                let mut response = Vec::new();
+                stream.take(8193).read_to_end(&mut response)?;
+                check_forwarding_reply(&response)
+            };
+            publish().map_err(|e| {
+                format!("slirp4netns 127.0.0.1:{host} -> 10.0.2.100:{guest}/{proto}: {e}")
+            })?;
+        }
+        Ok(())
+    })();
+    if !ports.is_empty() {
+        let _ = std::fs::remove_file(&socket);
+    }
+    result?;
+    Ok(helper)
+}
+
+#[cfg(target_os = "linux")]
+fn send_forward(
+    stream: &mut impl std::io::Write,
+    proto: &str,
+    host: u16,
+    guest: u16,
+) -> io::Result<()> {
+    let data = forwarding_request(proto, host, guest)?;
+    if stream.write(&data)? != data.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "short slirp4netns API write",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn forwarding_request(proto: &str, host: u16, guest: u16) -> io::Result<Vec<u8>> {
+    if !matches!(proto, "tcp" | "udp") || host < 1024 || guest == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid NAT mapping",
+        ));
+    }
+    Ok(serde_json::to_vec(
+        &serde_json::json!({"execute":"add_hostfwd","arguments":{
+            "proto":proto,"host_addr":"127.0.0.1","host_port":host,
+            "guest_addr":"10.0.2.100","guest_port":guest
+        }}),
+    )?)
+}
+
+#[cfg(target_os = "linux")]
+fn check_forwarding_reply(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    if bytes.len() > 8192 {
+        return Err("oversized API reply".into());
+    }
+    let reply: serde_json::Value = serde_json::from_slice(bytes)?;
+    if let Some(error) = reply.get("error") {
+        return Err(format!(
+            "forwarding rejected: {error}. Check whether the host port is already in use"
+        )
+        .into());
+    }
+    if !reply["return"].is_object() {
+        return Err("invalid add_hostfwd response".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod nat_tests {
+    use super::*;
+    #[test]
+    fn one_write_for_debian_web() {
+        #[derive(Default)]
+        struct Capture(Vec<Vec<u8>>);
+        impl io::Write for Capture {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.push(b.to_vec());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut output = Capture::default();
+        send_forward(&mut output, "tcp", 8080, 80).unwrap();
+        assert_eq!(output.0.len(), 1);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.0[0]).unwrap(),
+            serde_json::json!({"arguments":{"guest_addr":"10.0.2.100","guest_port":80,"host_addr":"127.0.0.1","host_port":8080,"proto":"tcp"},"execute":"add_hostfwd"})
+        );
+        let mut tiny = [0u8; 4];
+        assert!(send_forward(&mut &mut tiny[..], "tcp", 8080, 80).is_err());
+    }
+    #[test]
+    fn complete_local_mapping() {
+        for proto in ["tcp", "udp"] {
+            let data = forwarding_request(proto, 8080, 8000).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            assert_eq!(request["execute"], "add_hostfwd");
+            assert_eq!(
+                request["arguments"],
+                serde_json::json!({"proto":proto,"host_addr":"127.0.0.1","host_port":8080,"guest_addr":"10.0.2.100","guest_port":8000})
+            );
+        }
+        assert!(forwarding_request("tcp", 80, 80).is_err());
+        assert!(forwarding_request("udp", 8080, 0).is_err());
+        assert!(forwarding_request("other", 8080, 80).is_err());
+    }
+    #[test]
+    fn api_errors_are_preserved() {
+        check_forwarding_reply(br#"{"return":{"id":0}}"#).unwrap();
+        assert!(
+            check_forwarding_reply(br#"{"error":{"desc":"busy"}}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("busy")
+        );
+        assert!(check_forwarding_reply(b"{}").is_err());
+        assert!(check_forwarding_reply(b"{").is_err());
+    }
 }
 
 /// Spawn a rootless guest process with the standard minimal environment.
@@ -1889,5 +2338,109 @@ mod tests {
         assert!(validate_guest_cwd(Path::new("/workspace")).is_ok());
         assert!(validate_guest_cwd(Path::new("workspace")).is_err());
         assert!(validate_guest_cwd(Path::new("/tmp/../etc")).is_err());
+    }
+}
+
+// Keep the monitor alive during group TERM so it can reap the namespace
+// init. PID 1 may ignore TERM. The owner's timeout still sends group KILL.
+#[cfg(target_os = "linux")]
+extern "C" fn nelroot_monitor_term(_: libc::c_int) {}
+
+#[cfg(target_os = "linux")]
+unsafe fn nelroot_monitor_fork() -> libc::pid_t {
+    unsafe {
+        // Parent PID is invisible to the new PID namespace. A private pipe
+        // detects parent death in the gap between fork and prctl.
+        let mut life = [-1; 2];
+        if libc::pipe2(life.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return -1;
+        }
+        let child = libc::fork();
+        if child < 0 {
+            let e = *libc::__errno_location();
+            libc::close(life[0]);
+            libc::close(life[1]);
+            *libc::__errno_location() = e;
+            return -1;
+        }
+        if child == 0 {
+            libc::close(life[1]);
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                libc::_exit(125);
+            }
+            let mut probe = libc::pollfd {
+                fd: life[0],
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if libc::poll(&mut probe, 1, 0) != 0 {
+                libc::_exit(125);
+            }
+            libc::close(life[0]);
+        } else {
+            libc::close(life[0]);
+            // Intentionally keep the writer until monitor exit. The guest
+            // does not inherit this handler.
+            if libc::signal(
+                libc::SIGTERM,
+                nelroot_monitor_term as *const () as libc::sighandler_t,
+            ) == libc::SIG_ERR
+            {
+                libc::kill(child, libc::SIGKILL);
+                libc::waitpid(child, std::ptr::null_mut(), 0);
+                libc::_exit(125);
+            }
+        }
+        child
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_session_ports(ports: &[(String, u16, u16)]) -> io::Result<()> {
+    for (proto, host, guest) in ports {
+        let address = (std::net::Ipv4Addr::LOCALHOST, *host);
+        let probe = match proto.as_str() {
+            "tcp" => std::net::TcpListener::bind(address).map(drop),
+            "udp" => std::net::UdpSocket::bind(address).map(drop),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unknown port protocol",
+                ));
+            }
+        };
+        if let Err(e) = probe {
+            return Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "cannot publish 127.0.0.1:{host} -> {guest}/{proto}: {e}. Check ss -lntup 'sport = :{host}' or choose another host port"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod session_port_tests {
+    use super::*;
+    #[test]
+    fn busy_tcp() {
+        let s = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = s.local_addr().unwrap().port();
+        let e = check_session_ports(&[("tcp".into(), p, 8000)]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+        assert!(e.to_string().contains(&p.to_string()));
+    }
+    #[test]
+    fn busy_udp() {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let p = s.local_addr().unwrap().port();
+        assert_eq!(
+            check_session_ports(&[("udp".into(), p, 53)])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AddrInUse
+        );
     }
 }
