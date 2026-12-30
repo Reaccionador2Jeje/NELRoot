@@ -1,0 +1,35 @@
+name: Termux ARM64
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/termux-elf]
+  pull_request:
+    paths: ['src/**', 'Cargo.*', 'scripts/package-termux.sh', 'tests/termux_elf.rs', '.github/workflows/termux-elf.yml']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Test native ELF dispatch on Linux
+        run: cargo test --locked --test termux_elf
+      - name: Build and package Termux CLI
+        env:
+          CC_aarch64_linux_android: aarch64-linux-android24-clang
+          AR_aarch64_linux_android: llvm-ar
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: aarch64-linux-android24-clang
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+        run: |
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          cargo build --release --locked --bin nelroot --target aarch64-linux-android
+          bash scripts/package-termux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nelroot-termux-arm64
+          path: dist/nelroot-termux-arm64.tar.gz
+          if-no-files-found: error

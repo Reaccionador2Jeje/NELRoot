@@ -1,5 +1,7 @@
 #[path = "native_sessions.rs"]
 mod native_sessions;
+#[path = "termux.rs"]
+mod termux;
 
 use clap::Subcommand;
 use nelroot::core::config;
@@ -15,6 +17,21 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Action {
+    /// Inspect or launch trusted native ELF programs with the app's own permissions (no sandbox).
+    Termux {
+        name: String,
+        /// Inspect dependencies without executing image code.
+        #[arg(long, conflicts_with = "trust")]
+        check: bool,
+        /// Allow the image to access Termux files and network as your user.
+        #[arg(long)]
+        trust: bool,
+        #[arg(long, hide = true, requires = "trust")]
+        child: bool,
+        /// Program and arguments after --. The default is an interactive shell.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Stop all supervised sessions of one environment.
     StopAll {
         name: String,
@@ -225,7 +242,11 @@ fn create(base: &Path, name: &str, image: &str, hub: Option<String>) -> Result<(
         }
         return Err(e);
     }
-    println!("nelroot env shell {name}");
+    if cfg!(target_os = "android") {
+        println!("nelroot env termux {name} --check");
+    } else {
+        println!("nelroot env shell {name}");
+    }
     Ok(())
 }
 
@@ -275,7 +296,11 @@ fn import_local(base: &Path, name: &str, archive: &Path) -> Result<()> {
     }
 
     println!("Imported environment: {name}");
-    println!("nelroot env shell {name}");
+    if cfg!(target_os = "android") {
+        println!("nelroot env termux {name} --check");
+    } else {
+        println!("nelroot env shell {name}");
+    }
 
     Ok(())
 }
@@ -338,7 +363,7 @@ fn launch(root: &Path, args: &[String]) -> Result<()> {
 }
 #[cfg(not(target_os = "linux"))]
 fn launch(_: &Path, _: &[String]) -> Result<()> {
-    Err("Native environment execution requires Linux user namespaces. Android execution is unsupported.".into())
+    Err("Native environment execution requires Linux user namespaces. On Android use env termux NAME --check for the unisolated ELF runner.".into())
 }
 const PACKAGE_SCRIPT: &str = r#"
 mode=$1
@@ -535,6 +560,10 @@ fn spawn_session(
 pub(super) fn run(action: Action) -> Result<()> {
     let base = config::data_dir().join("environments");
     match action {
+        Action::Termux { name, check, trust, child, command } => {
+            let root = open(&base,&name)?.0;
+            termux::run(&root,&name,check,trust,child,&command)
+        }
         Action::StopAll { name } => native_sessions::session_batch(&base,&name,false),
         Action::Cleanup { name } => native_sessions::session_batch(&base,&name,true),
         Action::Ports { name,session,add,clear,inherit } => {
