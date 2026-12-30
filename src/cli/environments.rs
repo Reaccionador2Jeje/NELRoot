@@ -19,7 +19,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Action {
-    /// Boot Debian ARM64 with guest root, a private disk and optional user networking.
+    /// ARM64 cloud VMs with private disks and a guest root console.
+    #[command(name = "vm", visible_alias = "debian")]
     Debian {
         #[command(subcommand)]
         operation: debian::Operation,

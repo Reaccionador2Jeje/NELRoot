@@ -1,5 +1,7 @@
 //! Debian full-system backend. No Termux directories are exported to the VM.
 use super::*;
+#[path = "debian/catalog.rs"]
+mod catalog;
 #[path = "debian/disc.rs"]
 mod disc;
 use sha2::{Digest, Sha256};
@@ -14,6 +16,10 @@ const USER_DATA: &str = include_str!("debian/user-data");
 pub(in crate::cli) enum Operation {
     /// Verify QEMU, user networking, xorriso and UEFI availability.
     Doctor,
+    /// Show available ARM64 profiles and checksums.
+    Catalog,
+    /// List persistent VMs.
+    List,
     /// Download selected Debian main packages and signed metadata on the host.
     Disc {
         output: PathBuf,
@@ -21,9 +27,11 @@ pub(in crate::cli) enum Operation {
         #[arg(required = true)]
         packages: Vec<String>,
     },
-    /// Create a persistent Debian 13 disk from a pinned Debian cloud image.
+    /// Create a persistent ARM64 disk from a pinned cloud image.
     Create {
         name: String,
+        #[arg(long, default_value = "debian")]
+        distro: String,
         /// Use a local copy of the exact pinned qcow2 instead of downloading it.
         #[arg(long)]
         image: Option<PathBuf>,
@@ -118,7 +126,13 @@ fn checked(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn create(dir: &Path, name: &str, image: Option<PathBuf>, gb: u32) -> Result<()> {
+fn create(
+    profile: &catalog::Profile,
+    dir: &Path,
+    name: &str,
+    image: Option<PathBuf>,
+    gb: u32,
+) -> Result<()> {
     doctor()?;
     fs::create_dir_all(dir.parent().ok_or("missing VM directory")?)?;
     fs::DirBuilder::new()
@@ -127,30 +141,29 @@ fn create(dir: &Path, name: &str, image: Option<PathBuf>, gb: u32) -> Result<()>
         .map_err(|e| format!("cannot create VM {name}: {e}"))?;
     let result = (|| -> Result<()> {
         let disk = dir.join("disk.qcow2");
-        if let Some(src) = image {
-            if !src.is_file() || src.metadata()?.len() != 339214336 {
-                return Err("expected the pinned Debian 13 ARM64 qcow2 (339214336 bytes)".into());
-            }
-            fs::copy(src, &disk)?;
-            let mut hash = Sha256::new();
-            io::copy(&mut fs::File::open(&disk)?, &mut hash)?;
-            if format!("{:x}", hash.finalize()) != HASH {
-                return Err("local Debian image SHA256 mismatch".into());
-            }
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&disk, fs::Permissions::from_mode(0o600))?;
-        } else {
-            eprintln!("Downloading Debian 13 ARM64 (324 MiB), verifying SHA256...");
-            nelroot::core::images::download_archive(IMAGE, &disk, HASH)?;
+        profile.acquire(image, &disk)?;
+        let out = Command::new("qemu-img")
+            .current_dir(dir)
+            .args(["info", "--output=json", "-f", "qcow2", "disk.qcow2"])
+            .output()?;
+        if !out.status.success() {
+            return Err("invalid qcow2 disk".into());
         }
-        checked(Command::new("qemu-img").current_dir(dir).args([
-            "resize",
-            "-f",
-            "qcow2",
-            "disk.qcow2",
-            &format!("{gb}G"),
-        ]))?;
-        fs::write(dir.join("user-data"), USER_DATA)?;
+        let meta: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        let size = meta["virtual-size"]
+            .as_u64()
+            .ok_or("missing virtual disk size")?;
+        if size < u64::from(gb) << 30 {
+            checked(Command::new("qemu-img").current_dir(dir).args([
+                "resize",
+                "-f",
+                "qcow2",
+                "disk.qcow2",
+                &format!("{gb}G"),
+            ]))?;
+        }
+        fs::write(dir.join("profile"), profile.id)?;
+        fs::write(dir.join("user-data"), profile.seed())?;
         fs::write(
             dir.join("meta-data"),
             format!("instance-id: nelroot-{name}\nlocal-hostname: nelroot\n"),
@@ -168,7 +181,7 @@ fn create(dir: &Path, name: &str, image: Option<PathBuf>, gb: u32) -> Result<()>
             "user-data",
             "meta-data",
         ]))?;
-        fs::write(dir.join("ready"), HASH)?;
+        fs::write(dir.join("ready"), profile.hash)?;
         Ok(())
     })();
     if let Err(e) = result {
@@ -177,7 +190,7 @@ fn create(dir: &Path, name: &str, image: Option<PathBuf>, gb: u32) -> Result<()>
         }
         return Err(e);
     }
-    println!("Run nelroot env debian boot {name}");
+    println!("Run nelroot env vm boot {name}");
     Ok(())
 }
 
@@ -195,6 +208,7 @@ fn boot_command(
     bios: &Path,
     ram: u32,
     cpus: u32,
+    cpu: &str,
     offline: bool,
     iso: Option<&Path>,
 ) -> Result<Command> {
@@ -208,7 +222,7 @@ fn boot_command(
             "-accel",
             "tcg",
             "-cpu",
-            "cortex-a72",
+            cpu,
             "-smp",
             &cpus.to_string(),
             "-m",
@@ -269,13 +283,41 @@ fn boot_command(
 pub(super) fn run(op: Operation) -> Result<()> {
     let base = config::data_dir().join("debian-vms");
     match op {
+        Operation::Catalog => {
+            for p in catalog::ALL {
+                println!("{}  {}  {}  {}", p.id, p.manager, p.hash, p.url);
+            }
+            Ok(())
+        }
+        Operation::List => {
+            if base.try_exists()? {
+                for item in fs::read_dir(&base)? {
+                    let item = item?;
+                    if item.file_type()?.is_dir() && verify(&item.path()).is_ok() {
+                        println!(
+                            "{}  {}",
+                            item.file_name().to_string_lossy(),
+                            catalog::saved(&item.path())?.id
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
         Operation::Doctor => doctor(),
         Operation::Disc { output, packages } => disc::build(&output, &packages),
         Operation::Create {
             name,
             image,
             disk_gb,
-        } => create(&location(&base, &name)?, &name, image, disk_gb),
+            distro,
+        } => create(
+            catalog::get(&distro)?,
+            &location(&base, &name)?,
+            &name,
+            image,
+            disk_gb,
+        ),
         Operation::Info { name } => {
             let dir = location(&base, &name)?;
             verify(&dir)?;
@@ -296,16 +338,26 @@ pub(super) fn run(op: Operation) -> Result<()> {
         } => {
             let dir = location(&base, &name)?;
             verify(&dir)?;
+            let profile = catalog::saved(&dir)?;
+            if profile.id != "debian" && packages_iso.is_some() {
+                return Err("Debian package media requires a Debian VM".into());
+            }
             let mut c = boot_command(
                 &dir,
                 &firmware()?,
                 memory_mb,
                 cpus,
+                if profile.id == "centos" {
+                    "max"
+                } else {
+                    "cortex-a72"
+                },
                 offline,
                 packages_iso.as_deref(),
             )?;
             eprintln!(
-                "Starting Debian ARM64. First boot can take several minutes. Wait for root@nelroot and run poweroff to close."
+                "Starting {} ARM64. First boot can take several minutes. Wait for root@nelroot and run poweroff to close.",
+                profile.id
             );
             Err(c.exec().into())
         }
@@ -318,8 +370,16 @@ mod tests {
     #[test]
     fn vm_has_no_host_shares_or_listeners() {
         for offline in [true, false] {
-            let cmd =
-                boot_command(Path::new("/tmp"), Path::new("/fw"), 768, 2, offline, None).unwrap();
+            let cmd = boot_command(
+                Path::new("/tmp"),
+                Path::new("/fw"),
+                768,
+                2,
+                "cortex-a72",
+                offline,
+                None,
+            )
+            .unwrap();
             let args: Vec<_> = cmd.get_args().map(|v| v.to_str().unwrap()).collect();
             assert_eq!(args.contains(&"user,id=net0"), !offline);
             assert_eq!(args.contains(&"-nic"), offline);
@@ -338,6 +398,7 @@ mod tests {
                 Path::new("fw"),
                 768,
                 1,
+                "cortex-a72",
                 true,
                 Some(Path::new("/"))
             )

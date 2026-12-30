@@ -51,3 +51,17 @@ Then run `nelroot-apt --disc hello` inside Debian. The helper mounts the read-on
 ## Boundaries
 
 The guest sees a private disk, a read-only bootstrap ISO and optionally one explicit read-only package ISO. No host directories, USB passthrough or network forwards are configured. QEMU is a host process with Termux permissions. The VM is separate from native NELRoot environments, PRoot distributions and the unisolated env termux --trust launcher. It never mounts or migrates their files. Back up the stopped disk and seed together from NELROOT_HOME/debian-vms/NAME (default ~/.nelroot/debian-vms/NAME). No host root, KVM or Android modifications are needed.
+
+## Experimental multi-distribution profiles
+
+Install curl alongside the QEMU dependencies. The env debian alias and existing disks still work. Names are independent of the distribution. The default remains Debian 13.
+
+```sh
+pkg install curl
+nelroot-preview env vm catalog
+nelroot-preview env vm create work --distro ubuntu
+nelroot-preview env vm list
+nelroot-preview env vm boot work
+```
+
+Additional ARM64 profiles are ubuntu (24.04 LTS), fedora (45), rocky (9.9) and centos (Stream 10). Each uses its own verified qcow2 and a NoCloud serial console. New profiles require device boot validation. Use apt on Ubuntu and dnf on the RPM distributions. The nelroot-apt helper and partial Debian package discs are Debian only. A disk already larger than the requested capacity is never shrunk. If a dated URL expires, --image accepts the exact file matching the catalog hash.
