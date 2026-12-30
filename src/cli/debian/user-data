@@ -1,0 +1,71 @@
+#cloud-config
+hostname: nelroot
+manage_etc_hosts: true
+ssh_pwauth: false
+disable_root: true
+package_update: false
+package_upgrade: false
+growpart:
+  mode: auto
+  devices: ['/']
+resize_rootfs: true
+write_files:
+  - path: /etc/systemd/system/nelroot-console.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=NELRoot local root console
+      Conflicts=serial-getty@ttyAMA0.service
+      After=serial-getty@ttyAMA0.service
+      [Service]
+      ExecStart=/bin/bash -l
+      Environment=HOME=/root TERM=vt100 USER=root LOGNAME=root
+      WorkingDirectory=/root
+      StandardInput=tty-force
+      StandardOutput=tty
+      StandardError=tty
+      TTYPath=/dev/ttyAMA0
+      TTYReset=yes
+      TTYVHangup=yes
+      KillSignal=SIGHUP
+      TimeoutStopSec=5s
+      Restart=always
+      RestartSec=1
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/apt/apt.conf.d/80nelroot
+    content: |
+      Acquire::Retries "2";
+      Acquire::ForceIPv4 "true";
+      Acquire::Languages "none";
+  - path: /usr/local/bin/nelroot-apt
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      if [ "${1:-}" = --dns ]; then
+        iface=$(ip -4 route show default | awk 'NR==1 {print $5}')
+        test -n "$iface"
+        resolvectl dns "$iface" "${2:?provide a DNS IP}"
+        resolvectl domain "$iface" '~.'
+        shift 2
+      fi
+      if [ "${1:-}" = --disc ]; then
+        shift
+        mkdir -p /mnt/nelroot
+        mountpoint -q /mnt/nelroot || mount -o ro,nosuid,nodev,noexec /dev/vdc /mnt/nelroot
+        echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] file:/mnt/nelroot trixie main' > /run/nelroot.list
+        apt() {
+          apt-get -o Dir::Etc::sourcelist=/run/nelroot.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false "$@"
+        }
+      else
+        apt() { apt-get "$@"; }
+      fi
+      apt -o APT::Update::Error-Mode=any update
+      if [ "$#" -gt 0 ]; then
+        apt install -y -- "$@"
+      fi
+runcmd:
+  - [systemctl, daemon-reload]
+  - [systemctl, mask, --now, serial-getty@ttyAMA0.service]
+  - [systemctl, enable, --now, nelroot-console.service]
