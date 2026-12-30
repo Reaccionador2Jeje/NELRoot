@@ -66,7 +66,9 @@ fn launch_shell_and_dispatch_preserve_argv_status_and_home() {
         .unwrap();
     h.copy(Path::new(&interp), &interp);
     h.copy(Path::new("/bin/sh"), "bin/real-sh");
-    h.copy(Path::new("/bin/cat"), "bin/cat");
+    // Use a second dynamic executable from the same fixture. Some hosts
+    // implement cat with a multicall binary that rejects direct ld.so invocation.
+    h.copy(Path::new("/bin/sh"), "bin/read-sample");
     symlink("/bin/real-sh", h.root().join("bin/sh")).unwrap();
     let arch = std::env::consts::ARCH;
     for folder in [
@@ -80,17 +82,23 @@ fn launch_shell_and_dispatch_preserve_argv_status_and_home() {
             break;
         }
     }
-    fs::write(h.root().join("sample file"), "hello").unwrap();
+    fs::write(h.root().join("sample file"), "hello\n").unwrap();
     assert!(h.run(&["--check"]).status.success());
     let out = h.run(&[
         "--trust",
         "--",
         "sh",
         "-c",
-        r#"cat "@/sample file" > "$HOME/persist"; exit 37"#,
+        r#"read-sample -c 'IFS= read -r line < "$1" && echo "$line"' sample "@/sample file" > "$HOME/persist" && exit 37"#,
     ]);
     assert_eq!(out.status.code(), Some(37), "{out:?}");
-    let out = h.run(&["--trust", "--", "sh", "-c", r#"cat "$HOME/persist""#]);
+    let out = h.run(&[
+        "--trust",
+        "--",
+        "sh",
+        "-c",
+        r#"read-sample -c 'IFS= read -r line < "$1" && printf %s "$line"' sample "$HOME/persist""#,
+    ]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"hello");
     assert!(
