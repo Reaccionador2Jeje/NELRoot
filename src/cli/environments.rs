@@ -1,3 +1,5 @@
+#[path = "debian.rs"]
+mod debian;
 #[path = "native_sessions.rs"]
 mod native_sessions;
 #[path = "termux.rs"]
@@ -17,6 +19,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Action {
+    /// Boot Debian ARM64 with guest root, a private disk and optional user networking.
+    Debian {
+        #[command(subcommand)]
+        operation: debian::Operation,
+    },
     /// Inspect or launch trusted native ELF programs with the app's own permissions (no sandbox).
     Termux {
         name: String,
@@ -560,6 +567,7 @@ fn spawn_session(
 pub(super) fn run(action: Action) -> Result<()> {
     let base = config::data_dir().join("environments");
     match action {
+        Action::Debian { operation } => debian::run(operation),
         Action::Termux { name, check, trust, child, command } => {
             let root = open(&base,&name)?.0;
             termux::run(&root,&name,check,trust,child,&command)

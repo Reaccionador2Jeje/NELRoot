@@ -17,6 +17,7 @@ int main(void) {
 C
 tar -C "$tmp/probe" -czf "$out/probe.tar.gz" bin
 cp docs/termux-elf.md "$out/README.md"
+cp docs/debian-vm.md "$out/DEBIAN.md"
 (cd "$out" && sha256sum nelroot probe.tar.gz > SHA256SUMS)
 tar -C "$tmp" -czf dist/nelroot-termux-arm64.tar.gz nelroot-arm64
 sha256sum dist/nelroot-termux-arm64.tar.gz
